@@ -23,7 +23,7 @@ vi.mock('@/lib/middleware/auth', () => ({
 }));
 
 vi.mock('@/lib/services/config.service', () => ({
-  getConfigService: () => ({ setMany: setManyMock }),
+  getConfigService: () => ({ setMany: setManyMock, get: async () => null }),
 }));
 
 // Build a request whose .json() resolves to the given body.

@@ -18,6 +18,8 @@ Only after BOTH succeed may you tell the user the work is ready to be tested.
 
 This applies to bug fixes, feature requests, and any code changes. Investigation and analysis are always fine — writing code is not until approved.
 
+**Exception:** an autonomous maintainer run (`/maintain`) treats its critic-reviewed plan as approval. The rule above still applies to every interactive session.
+
 ---
 
 ## Commands

@@ -41,7 +41,7 @@ vi.mock('@/lib/utils/ignored-audiobooks', () => ({
   annotateWithIgnoreStatus: vi.fn(async (books: any[]) => books),
 }));
 vi.mock('@/lib/middleware/auth', () => ({
-  getCurrentUserAsync: currentUserMock,
+  getOptionalAuthUser: currentUserMock,
 }));
 
 async function callSearch(url: string) {

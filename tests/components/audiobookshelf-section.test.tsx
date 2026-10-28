@@ -12,6 +12,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, fireEvent, within } from '@testing-library/react';
 import { AudiobookshelfSection } from '@/app/admin/settings/tabs/LibraryTab/AudiobookshelfSection';
+import { AUDIBLE_REGIONS } from '@/lib/types/audible';
 import type { Settings, Shelf, ABSLibrary } from '@/app/admin/settings/lib/types';
 
 const LIBRARIES: ABSLibrary[] = [
@@ -73,8 +74,8 @@ describe('AudiobookshelfSection — shelves', () => {
 
     // Three library checkboxes, one checked.
     const checkboxes = screen.getAllByRole('checkbox').filter((c) => (c as HTMLInputElement).type === 'checkbox');
-    // 3 library checkboxes + 8 store checkboxes of the one enabled shelf + 1 "trigger scan" checkbox
-    expect(checkboxes).toHaveLength(12);
+    // 3 library checkboxes + one store checkbox per Audible region of the enabled shelf + 1 "trigger scan" checkbox
+    expect(checkboxes).toHaveLength(3 + Object.keys(AUDIBLE_REGIONS).length + 1);
 
     // The enabled de-lib row shows its fields; en-lib (disabled) does not.
     const deRow = rowFor('Hörbücher');

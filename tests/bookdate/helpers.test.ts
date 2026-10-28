@@ -844,9 +844,7 @@ describe('BookDate helpers', () => {
 
   it('returns Audnexus details for successful Audible matches', async () => {
     prismaMock.audibleCache.findFirst.mockResolvedValue(null);
-    audibleState.instance.search.mockResolvedValue({
-      results: [{ asin: 'ASIN3', title: 'Title', author: 'Author' }],
-    });
+    audibleState.instance.search.mockResolvedValue({ results: [{ asin: 'ASIN3', title: 'Title', author: 'Author' }] });
     audibleState.instance.getAudiobookDetails.mockResolvedValue({
       asin: 'ASIN3',
       title: 'Title',
@@ -860,6 +858,8 @@ describe('BookDate helpers', () => {
     const { matchToAudnexus } = await import('@/lib/bookdate/helpers');
     const result = await matchToAudnexus('Title', 'Author');
 
+    // Matching never reads the series, so it skips the catalog series fill
+    expect(audibleState.instance.getAudiobookDetails).toHaveBeenCalledWith('ASIN3', { fillSeries: false });
     expect(result).toEqual({
       asin: 'ASIN3',
       title: 'Title',
@@ -966,7 +966,7 @@ describe('BookDate helpers', () => {
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,
       json: vi.fn().mockResolvedValue({
-        content: [{ text: '```json\n{\"recommendations\":[]}\n```' }],
+        content: [{ type: 'text', text: '```json\n{\"recommendations\":[]}\n```' }],
       }),
       text: vi.fn().mockResolvedValue('ok'),
     });
