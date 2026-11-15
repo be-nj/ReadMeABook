@@ -3,7 +3,7 @@
 # Designed for easy deployment with minimal configuration
 
 # Start from debian base with node preinstalled
-FROM node:20-bookworm AS base
+FROM node:22.23.5-bookworm AS base
 
 # Re-declare build arguments after FROM (ARGs before FROM are not available after)
 ARG APP_VERSION=unknown
@@ -38,7 +38,7 @@ RUN cd /tmp && tar xf ffmpeg.tar.xz && \
     cp ffmpeg-*-static/ffmpeg ffmpeg-*-static/ffprobe /usr/local/bin/ && \
     rm -rf /tmp/ffmpeg*
 
-# Remove imagemagick (pre-installed in node:20-bookworm base image, not needed)
+# Remove imagemagick (pre-installed in the node:22-bookworm base image, not needed)
 RUN apt-get purge -y imagemagick imagemagick-6-common 'imagemagick-6*' \
     'libmagickcore*' 'libmagickwand*' && \
     apt-get autoremove -y --purge && \
