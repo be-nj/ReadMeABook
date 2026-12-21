@@ -66,9 +66,10 @@ RUN set -eu; \
         esac; \
     done
 
-# Remove imagemagick (pre-installed in node:24-bookworm base image, not needed)
+# Remove imagemagick and openssh-client (pre-installed in the node:24-bookworm base image, not
+# needed; openssh-client carries CVE-2026-123158 without a Debian 12 fix)
 RUN apt-get purge -y imagemagick imagemagick-6-common 'imagemagick-6*' \
-    'libmagickcore*' 'libmagickwand*' && \
+    'libmagickcore*' 'libmagickwand*' openssh-client && \
     apt-get autoremove -y --purge && \
     rm -rf /var/lib/apt/lists/*
 
