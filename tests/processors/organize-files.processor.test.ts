@@ -1066,13 +1066,13 @@ describe('processOrganizeFiles', () => {
       expect(metadata.genres).toBeUndefined();
     });
 
-    it('does not look anything up for tags when metadata tagging is off', async () => {
+    it('uses nothing looked up for tags when metadata tagging is off (one lookup, for the edition check)', async () => {
       setupBook({ series: 'The Saga', seriesPart: '1' });
       taggingEnabled(false);
 
       const { metadata, placement } = await runOrganize();
 
-      expect(audibleServiceMock.getAudiobookDetails).not.toHaveBeenCalled();
+      expect(audibleServiceMock.getAudiobookDetails).toHaveBeenCalledTimes(1);
       expect(metadata.description).toBeUndefined();
       expect(metadata.genres).toBeUndefined();
       expect(placement).toMatchObject({ metadataTaggingEnabled: false });

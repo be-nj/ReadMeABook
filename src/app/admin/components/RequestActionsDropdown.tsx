@@ -16,6 +16,7 @@ import { AddTorrentDialog } from './AddTorrentDialog';
 import { useSmartDropdownPosition } from '@/hooks/useSmartDropdownPosition';
 import { ConfirmModal } from '@/components/ui/ConfirmModal';
 import { CANCELLABLE_STATUSES, EBOOK_FETCHABLE_STATUSES, SEARCHABLE_STATUSES } from '@/lib/constants/request-statuses';
+import { isHeldForEdition } from '@/lib/constants/edition-check';
 import { cancelConfirmText } from '@/lib/utils/cancel-confirm-text';
 import { ExplicitMenuItem } from './ExplicitMenuItem';
 
@@ -25,6 +26,7 @@ export interface RequestActionsDropdownProps {
     title: string;
     author: string;
     status: string;
+    errorMessage?: string | null;
     type?: 'audiobook' | 'ebook';
     asin?: string | null;
     torrentUrl?: string | null;
@@ -39,6 +41,8 @@ export interface RequestActionsDropdownProps {
   onManualSearch: (requestId: string) => Promise<void>;
   onCancel: (requestId: string) => Promise<void>;
   onRetryDownload?: (requestId: string) => Promise<void>;
+  /** Import a download the edition check held */
+  onImportAnyway?: (requestId: string) => Promise<void>;
   onViewDetails?: (asin: string) => void;
   onFetchEbook?: (requestId: string) => Promise<void>;
   onSearchTermsUpdated?: () => void;
@@ -53,6 +57,7 @@ export function RequestActionsDropdown({
   onManualSearch,
   onCancel,
   onRetryDownload,
+  onImportAnyway,
   onViewDetails,
   onFetchEbook,
   onSearchTermsUpdated,
@@ -82,7 +87,9 @@ export function RequestActionsDropdown({
   // Determine available actions based on status
   const canSearch = !request.accessRequest && (SEARCHABLE_STATUSES as readonly string[]).includes(request.status);
   const canAdjustSearchTerms = !request.accessRequest && ['pending', 'failed', 'awaiting_search', 'awaiting_release', 'searching'].includes(request.status);
-  const canRetryDownload = !request.accessRequest && request.status === 'failed' && (request.downloadAttempts ?? 0) > 0 && !!onRetryDownload;
+  const canImportAnyway = !request.accessRequest && isHeldForEdition(request) && !!onImportAnyway;
+  // A held download is finished: retrying it would only hold it again
+  const canRetryDownload = !canImportAnyway && !request.accessRequest && request.status === 'failed' && (request.downloadAttempts ?? 0) > 0 && !!onRetryDownload;
   const canCancel = (CANCELLABLE_STATUSES as readonly string[]).includes(request.status);
   const canDelete = true; // Admins can always delete
 
@@ -187,6 +194,11 @@ export function RequestActionsDropdown({
         console.error('Failed to retry download:', error);
       }
     }
+  };
+
+  const handleImportAnyway = async () => {
+    setIsOpen(false);
+    await onImportAnyway?.(request.requestId);
   };
 
   const handleCancel = () => {
@@ -455,8 +467,22 @@ export function RequestActionsDropdown({
               </button>
             )}
 
+            {/* Import Anyway: a download held by the edition check */}
+            {canImportAnyway && (
+              <button
+                onClick={handleImportAnyway}
+                className="w-full text-left px-4 py-2 text-sm text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700 flex items-center gap-2 transition-colors"
+                role="menuitem"
+              >
+                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+                </svg>
+                Import Anyway
+              </button>
+            )}
+
             {/* Divider if we have search/view/retry actions and other actions */}
-            {(canSearch || canViewSource || canFetchEbook || canRetryDownload) && (canCancel || canDelete) && (
+            {(canSearch || canViewSource || canFetchEbook || canRetryDownload || canImportAnyway) && (canCancel || canDelete) && (
               <div className="border-t border-gray-200 dark:border-gray-700 my-1" />
             )}
 

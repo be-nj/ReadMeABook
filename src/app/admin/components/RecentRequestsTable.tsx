@@ -545,6 +545,18 @@ export function RecentRequestsTable({ ebookSidecarEnabled = false, annasArchiveB
     }
   };
 
+  const handleImportAnyway = async (requestId: string) => {
+    try {
+      const response = await fetchWithAuth(`/api/admin/requests/${requestId}/import-anyway`, { method: 'POST' });
+      const responseData = await response.json();
+      if (!response.ok) throw new Error(responseData.message || 'Failed to start the import');
+      toast.success(responseData.message || 'Import started');
+      await mutate(apiUrl);
+    } catch (error) {
+      toast.error(`Failed to import: ${error instanceof Error ? error.message : 'Unknown error'}`);
+    }
+  };
+
   // Render loading and error states; a bulk run keeps its bar (progress, Stop, result) through both
   if ((isLoading && !data) || error) {
     return (
@@ -823,6 +835,7 @@ export function RecentRequestsTable({ ebookSidecarEnabled = false, annasArchiveB
                           accessRequest: request.accessRequest,
                           torrentUrl: request.torrentUrl,
                           downloadAttempts: request.downloadAttempts,
+                          errorMessage: request.errorMessage,
                           customSearchTerms: request.customSearchTerms,
                           explicit: request.explicit,
                         }}
@@ -831,6 +844,7 @@ export function RecentRequestsTable({ ebookSidecarEnabled = false, annasArchiveB
                         onManualSearch={handleManualSearch}
                         onCancel={handleCancel}
                         onRetryDownload={handleRetryDownload}
+                        onImportAnyway={handleImportAnyway}
                         onViewDetails={(asin) => handleViewDetails(asin, request.status, request.requestId, request.userId)}
                         onFetchEbook={handleFetchEbook}
                         onSearchTermsUpdated={() => mutate(apiUrl)}

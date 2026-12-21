@@ -110,6 +110,19 @@ describe('FileOrganizer cover art', () => {
     fs.rmSync(root, { recursive: true, force: true });
   });
 
+  it('a file picked from a folder with other books gets its own cover, not a neighbour\'s', async () => {
+    write(path.join(source, 'Other Book', 'Other.m4b'), 'audio');
+    write(path.join(source, 'Other Book', 'cover.jpg'), 'the-other-cover');
+    const organizer = new FileOrganizer(media, path.join(root, 'tmp'));
+    const result = await organizer.organize(
+      source, { title: 'Book', author: 'Author', coverArtUrl: REMOTE_COVER }, '{author}/{title}', undefined, undefined, ['Book.m4b'],
+    );
+
+    expect(result.success).toBe(true);
+    expect(fs.readFileSync(libraryCover, 'utf8')).toBe('downloaded-cover-bytes');
+    expect(result.inventory?.coverFile).toBeUndefined();
+  });
+
   it.each([
     ['a downloaded cover', REMOTE_COVER],
     ['a cached thumbnail', CACHED_COVER],

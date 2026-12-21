@@ -126,7 +126,8 @@ describe('remove source after a multi-disc manual import', () => {
 
   it("selected '/' entries match the organizer's walk on this platform's separators", async () => {
     await runOrganize({ cleanupSource: true, selectedFiles: ['Disc 2/02.m4a', 'Disc 1/01.m4a'] });
-    expect(listAll(target)).toEqual(['01.m4a', '02.m4a', 'cover.jpg']);
+    // No cover.jpg: tracks around it are not imported, so it may belong to another book (selection-cover.ts)
+    expect(listAll(target)).toEqual(['01.m4a', '02.m4a']);
     expect(fs.existsSync(path.join(book, 'Disc 1', '01.m4a'))).toBe(false);
     expect(fs.existsSync(path.join(book, 'Disc 2', '02.m4a'))).toBe(false);
     expect(fs.existsSync(path.join(book, 'Disc 1', '02.m4a'))).toBe(true);

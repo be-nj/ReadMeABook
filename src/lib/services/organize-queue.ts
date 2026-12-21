@@ -42,6 +42,7 @@ export interface OrganizeFilesPayload extends JobPayload {
   cleanupSource?: boolean; // If true, delete source files after successful import
   selectedFiles?: string[]; // If set, only import these specific files from downloadPath
   downloadHistoryId?: string; // Set only for downloads RMAB completed; gates download cleanup (absent for manual/bulk import)
+  acceptEdition?: boolean; // An admin chose Import Anyway: no edition check
   importClaimed?: boolean; // Bull job data only (#679): true once its first run claimed the request, false again once it delivered it; never set by a door
 }
 

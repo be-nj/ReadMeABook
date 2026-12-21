@@ -200,3 +200,30 @@ describe('RequestActionsDropdown open and close (#666)', () => {
     await waitFor(() => expect(onManualSearch).toHaveBeenCalledWith('req-666'));
   });
 });
+
+describe('RequestActionsDropdown: a download held by the edition check', () => {
+  const show = (errorMessage: string, onImportAnyway = vi.fn(async () => undefined)) => {
+    render(
+      <RequestActionsDropdown
+        request={{ requestId: 'req-held', title: 'Book', author: 'Author', status: 'failed', downloadAttempts: 1, errorMessage }}
+        onManualSearch={vi.fn()} onCancel={vi.fn()} onDelete={vi.fn()} onRetryDownload={vi.fn()} onImportAnyway={onImportAnyway}
+      />
+    );
+    fireEvent.click(screen.getByTitle('Actions'));
+    return onImportAnyway;
+  };
+
+  it('offers Import Anyway and the searches, not Retry Download', () => {
+    const onImportAnyway = show('Held before import: the download runs 2 h 0 min');
+    expect(screen.getByRole('menuitem', { name: /Interactive Search/ })).toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: /Retry Download/ })).toBeNull();
+    fireEvent.click(screen.getByRole('menuitem', { name: /Import Anyway/ }));
+    expect(onImportAnyway).toHaveBeenCalledWith('req-held');
+  });
+
+  it('any other failure keeps Retry Download only', () => {
+    show('Download failed');
+    expect(screen.queryByRole('menuitem', { name: /Import Anyway/ })).toBeNull();
+    expect(screen.getByRole('menuitem', { name: /Retry Download/ })).toBeInTheDocument();
+  });
+});

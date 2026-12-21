@@ -28,6 +28,7 @@ import { getAudibleService } from '../integrations/audible.service';
 import { addAutoBlock } from '../services/blocklist.service';
 import { updateRequestUnlessStopped } from '../utils/request-stop-guard';
 import { COMPLETED_STATUSES } from '../constants/request-statuses';
+import { findEditionMismatch, holdForEdition } from './organize-edition-check';
 import { createMergeProgressReporter } from '../utils/merge-progress';
 import { createAudibleDetailsLoader, readMetadataTaggingEnabled, resolveTagDetails } from './organize-tag-details';
 import { readImportLibrarySettings, recordLinkOutcome, refuseLinkedImport } from './organize-library-placement';
@@ -277,6 +278,12 @@ export async function processOrganizeFiles(payload: OrganizeFilesPayload, run: I
     };
 
     const tagDetails = await tagDetailsPending;
+
+    // A client download that is probably another recording waits for an admin (manual and bulk imports: a person chose the files)
+    if (typeof cleanupSource !== 'boolean' && !payload.acceptEdition) {
+      const mismatch = await findEditionMismatch(downloadPath, audiobook.audibleAsin, loadAudibleDetails, logger);
+      if (mismatch) return await holdForEdition(requestId, mismatch, logger);
+    }
 
     // Organize files (pass template, logger, and rename config to file organizer). The merge's
     // progress is saved on the request; settle() waits for the final 100 before anything follows

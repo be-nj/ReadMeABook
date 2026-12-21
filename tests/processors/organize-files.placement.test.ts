@@ -20,6 +20,8 @@ vi.mock('@/lib/services/config.service', () => ({ getConfigService: () => config
 vi.mock('@/lib/services/job-queue.service', () => ({ getJobQueueService: () => jobQueueMock }));
 vi.mock('@/lib/services/blocklist.service', () => blocklistMock);
 vi.mock('@/lib/integrations/audible.service', () => ({ getAudibleService: () => ({ getAudiobookDetails: vi.fn(async () => null) }) }));
+const editionMock = vi.hoisted(() => ({ findEditionMismatch: vi.fn(), holdForEdition: vi.fn() }));
+vi.mock('@/lib/processors/organize-edition-check', () => editionMock);
 vi.mock('@/lib/utils/format-coercion', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/utils/format-coercion')>()),
   coerceToPlexCompatible: vi.fn(async () => ({ renamed: [], warnings: [], errors: [], finalAudioFiles: [] })),
@@ -247,5 +249,33 @@ describe('processOrganizeFiles: File placement and metadata.opf', () => {
     expect(JSON.parse((upsert![0] as { update: { value: string } }).update.value)).toMatchObject({
       title: 'Book', reason: 'the download and library folders are separate mounts, EXDEV',
     });
+  });
+});
+
+describe('processOrganizeFiles: edition check', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    prismaMock.request.updateMany.mockResolvedValue({ count: 1 });
+    prismaMock.request.findUnique.mockResolvedValue({ id: 'req-1', type: 'audiobook', userId: 'u1', user: { plexUsername: 'tester' }, audiobook: { title: 'Book', author: 'Author' } });
+    prismaMock.audiobook.findUnique.mockResolvedValue({ id: 'a1', title: 'Book', author: 'Author', narrator: 'N', year: 2020, series: 'S', coverArtUrl: null, audibleAsin: 'B0EDITION1' });
+    organizerMock.organize.mockResolvedValue(ok());
+    editionMock.findEditionMismatch.mockResolvedValue('Held before import: x');
+    editionMock.holdForEdition.mockResolvedValue({ success: false, message: 'Held before import: x', requestId: 'req-1' });
+  });
+
+  it('a client download that is another recording is held, nothing is organized', async () => {
+    expect(await run()).toMatchObject({ success: false });
+    expect(editionMock.holdForEdition).toHaveBeenCalledWith('req-1', 'Held before import: x', expect.anything());
+    expect(organizerMock.organize).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['Import Anyway', { acceptEdition: true }],
+    ['a manual import', { cleanupSource: true, downloadHistoryId: undefined }],
+    ['a bulk import', { cleanupSource: false, downloadHistoryId: undefined }],
+  ])('%s is not checked', async (_label, payload) => {
+    await run(payload);
+    expect(editionMock.findEditionMismatch).not.toHaveBeenCalled();
+    expect(organizerMock.organize).toHaveBeenCalled();
   });
 });

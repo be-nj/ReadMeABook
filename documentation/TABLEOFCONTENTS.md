@@ -102,6 +102,7 @@
 - **SABnzbd integration (Usenet/NZB)** → [phase3/sabnzbd.md](phase3/sabnzbd.md)
 - **SABnzbd duplicate NZBs, retried adds after a timeout** → [phase3/sabnzbd.md](phase3/sabnzbd.md#duplicate-nzbs-and-retried-adds-329)
 - **File organization, seeding** → [phase3/file-organization.md](phase3/file-organization.md)
+- **Wrong recording downloaded, "Held before import", Import Anyway** → [phase3/file-organization.md](phase3/file-organization.md#edition-check-another-recording-under-the-same-name)
 - **Post-organize cleanup safety (delete guard, remove-after-processing gate)** → [phase3/file-organization.md](phase3/file-organization.md#post-organize-cleanup-safety)
 - **Verified import (atomic copy, placement records, delete only what reached the library)** → [phase3/file-organization.md](phase3/file-organization.md#verified-import-delete-only-what-reached-the-library)
 - **Custom M4B tags (ASIN, publisher, subtitle, language as iTunes freeform `----` atoms), tagged MP4 faststart** → [phase3/file-organization.md](phase3/file-organization.md#mp4-freeform-tags)

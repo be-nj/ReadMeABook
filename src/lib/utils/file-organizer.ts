@@ -10,6 +10,7 @@ import { RMAB_USER_AGENT } from './user-agent';
 import { tagMultipleFiles, checkFfmpegAvailable, addMp4FreeformTags, buildMp4FreeformTags, type MetadataTaggingOptions, type Mp4FreeformMetadata } from './metadata-tagger';
 import { RMABLogger } from './logger';
 import { hasCover, publishCover, type CoverPlacement } from './cover-placement';
+import { coverOfSelection } from './selection-cover';
 import { placeAudio, placeFile, isVerifiedStatus, type AudioPlacement } from './organize-copy';
 import { walkFiles, ORGANIZER_EBOOK_FORMATS, type ImportInventory, type PlacementRecord } from './import-inventory';
 import { getMediaDir } from './media-dir';
@@ -181,7 +182,8 @@ export class FileOrganizer {
       // Find audiobook files
       const found = await this.findAudiobookFiles(downloadPath);
       let { audioFiles } = found;
-      const { coverFile, isFile } = found;
+      const { isFile } = found;
+      const coverFile = selectedFiles?.length ? coverOfSelection(found.coverFiles, found.audioFiles, selectedFiles) : found.coverFile;
       const baseForInventory = isFile ? path.dirname(downloadPath) : downloadPath;
       result.inventory = {
         kind: 'audio',
@@ -674,7 +676,7 @@ export class FileOrganizer {
    */
   private async findAudiobookFiles(
     downloadPath: string
-  ): Promise<{ audioFiles: string[]; coverFile?: string; isFile: boolean; complete: boolean }> {
+  ): Promise<{ audioFiles: string[]; coverFile?: string; coverFiles: string[]; isFile: boolean; complete: boolean }> {
     const audioExtensions: readonly string[] = AUDIO_EXTENSIONS;
     const coverPatterns = [
       /cover\.(jpg|jpeg|png)$/i,
@@ -683,7 +685,7 @@ export class FileOrganizer {
     ];
 
     const audioFiles: string[] = [];
-    let coverFile: string | undefined;
+    const coverFiles: string[] = [];
     let isFile = false;
     let complete = true;
 
@@ -719,7 +721,7 @@ export class FileOrganizer {
           // Check if it's cover art
           const basename = path.basename(file);
           if (coverPatterns.some((pattern) => pattern.test(basename))) {
-            coverFile = file;
+            coverFiles.push(file);
           }
         }
       }
@@ -728,7 +730,7 @@ export class FileOrganizer {
       throw error;
     }
 
-    return { audioFiles, coverFile, isFile, complete };
+    return { audioFiles, coverFile: coverFiles[coverFiles.length - 1], coverFiles, isFile, complete };
   }
 
   /**
