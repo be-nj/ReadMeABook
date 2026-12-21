@@ -3,11 +3,12 @@
  * Documentation: documentation/features/multi-library-prd.md
  *
  * The shelf a requested book is filed into, for every path that creates a request with its book
- * (plain requests: request-creator.service.ts; Interactive Search picks: request-with-torrent).
+ * (plain requests: request-creator.service.ts; Interactive Search picks: request-with-torrent;
+ * manual and bulk imports and BookDate swipes: resolveShelfForSavedBook).
  * Stored on the audiobook, so the organize step imports into that shelf's folder and scans its library.
  */
 
-import { getConfigService } from '@/lib/services/config.service';
+import { getConfigService, type Shelf } from '@/lib/services/config.service';
 import { guessAudience, isAudienceDowngrade, selectShelf } from '@/lib/utils/shelf-router';
 import { RMABLogger } from '@/lib/utils/logger';
 
@@ -68,4 +69,52 @@ export async function resolveRequestShelf(book: RequestShelfInput): Promise<Requ
     return UNROUTED;
   }
   return { ok: true, shelfMediaPath: route.shelf.mediaPath || null, shelfLibraryId: route.shelf.libraryId || null };
+}
+
+/** The deepest shelf whose media folder holds the path */
+function shelfOfFolder(folderPath: string, shelves: Shelf[]): Shelf | undefined {
+  const root = (s: Shelf) => s.mediaPath.replace(/\/+$/, '');
+  return shelves
+    .filter((s) => s.mediaPath && (folderPath === root(s) || folderPath.startsWith(`${root(s)}/`)))
+    .sort((a, b) => root(b).length - root(a).length)[0];
+}
+
+export interface SavedBookShelfInput extends Pick<RequestShelfInput, 'asin' | 'title' | 'shelfOverride' | 'force'> {
+  /** The shelf already stored on the audiobook row, if any */
+  saved?: { shelfMediaPath?: string | null; shelfLibraryId?: string | null } | null;
+  /** The folder being imported (absolute, `/`-separated) */
+  folderPath?: string;
+  /** Looks up the book's language and genres; called only when the routing needs them */
+  details: () => Promise<{ language?: string | null; genres?: string[] | null } | null>;
+}
+
+/**
+ * The shelf for a book that is imported from disk or swiped, in this order: the shelf chosen in the
+ * dialog; the shelf whose folder already holds the files (an import in place stays there); the shelf
+ * saved on the book; the one matching its language and audience. A failed lookup never fails the import.
+ */
+export async function resolveShelfForSavedBook(book: SavedBookShelfInput): Promise<RequestShelfResult> {
+  let shelves: Shelf[];
+  try {
+    shelves = await getConfigService().getShelves();
+  } catch (error) {
+    logger.warn(`Shelf routing failed for ASIN ${book.asin}: ${error instanceof Error ? error.message : 'Unknown error'}`);
+    shelves = [];
+  }
+  const saved = { shelfMediaPath: book.saved?.shelfMediaPath ?? null, shelfLibraryId: book.saved?.shelfLibraryId ?? null };
+  if (shelves.length === 0) return { ok: true, ...saved };
+
+  if (!shelves.some((s) => s.libraryId === book.shelfOverride)) {
+    const holder = book.folderPath ? shelfOfFolder(book.folderPath, shelves) : undefined;
+    if (holder) return { ok: true, shelfMediaPath: holder.mediaPath, shelfLibraryId: holder.libraryId || null };
+    if (saved.shelfMediaPath || saved.shelfLibraryId) return { ok: true, ...saved };
+  }
+
+  let details: Awaited<ReturnType<SavedBookShelfInput['details']>> = null;
+  try {
+    details = await book.details();
+  } catch (error) {
+    logger.warn(`Details lookup for shelf routing failed for ASIN ${book.asin}: ${error instanceof Error ? error.message : 'Unknown error'}`);
+  }
+  return resolveRequestShelf({ ...book, language: details?.language, genres: details?.genres });
 }

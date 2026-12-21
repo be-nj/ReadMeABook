@@ -185,7 +185,7 @@ export function AudiobookDetailsModal({
   // Block the request when a non-admin picks a downgrade, or an admin hasn't forced it.
   const downgradeBlocked = isDowngrade && (!isAdmin || !forceOverride);
 
-  // Sent with a new request, plain or from Interactive Search
+  // Sent with a new request (plain or from Interactive Search) and with a manual import
   const shelfChoice = selectedShelf
     ? { shelfLibraryId: selectedShelf, ...(isDowngrade && isAdmin && forceOverride ? { forceShelfOverride: true } : {}) }
     : undefined;
@@ -910,7 +910,8 @@ export function AudiobookDetailsModal({
               {user?.role === 'admin' && !isAvailable && !accessRequest && !['downloading', 'processing', 'searching', 'downloaded', 'completed', 'available'].includes(effectiveStatus || '') && (
                 <button
                   onClick={() => setShowManualImport(true)}
-                  className="p-3 rounded-xl bg-teal-100 dark:bg-teal-900/30 text-teal-600 dark:text-teal-400 hover:bg-teal-200 dark:hover:bg-teal-900/50 transition-colors"
+                  disabled={!isEbookRequest && downgradeBlocked}
+                  className="p-3 rounded-xl bg-teal-100 dark:bg-teal-900/30 text-teal-600 dark:text-teal-400 hover:bg-teal-200 dark:hover:bg-teal-900/50 transition-colors disabled:opacity-50"
                   title="Manual Import"
                 >
                   <FolderArrowDownIcon className="w-6 h-6" />
@@ -1085,7 +1086,9 @@ export function AudiobookDetailsModal({
             title: audiobook.title,
             author: audiobook.author,
             coverArtUrl: audiobook.coverArtUrl,
+            region: region ?? audiobook.region ?? undefined,
           }}
+          shelfChoice={shelfChoice}
           requestType={requestType}
           requestId={isEbookRequest ? requestId ?? undefined : undefined}
         />

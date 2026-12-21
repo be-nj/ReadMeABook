@@ -6,7 +6,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth, AuthenticatedRequest } from '@/lib/middleware/auth';
 import { prisma } from '@/lib/db';
-import { getAudibleService } from '@/lib/integrations/audible.service';
+import { lookUpBookDetails } from '@/lib/services/request-book-details';
+import { resolveShelfForSavedBook } from '@/lib/services/request-shelf';
 import { getConfigService } from '@/lib/services/config.service';
 import { RMABLogger } from '@/lib/utils/logger';
 import { shouldSkipAutoSearch } from '@/lib/utils/release-date';
@@ -116,9 +117,10 @@ async function handler(req: AuthenticatedRequest) {
         let series: string | undefined;
         let seriesPart: string | undefined;
         let releaseDate: Date | null = null;
+        let routing: { language?: string; genres?: string[] } | null = null;
         try {
-          const audibleService = getAudibleService();
-          const audnexusData = await audibleService.getAudiobookDetails(recommendation.audnexusAsin);
+          const audnexusData = await lookUpBookDetails(recommendation.audnexusAsin);
+          if (audnexusData) routing = { language: audnexusData.language, genres: audnexusData.genres };
 
           if (audnexusData?.releaseDate) {
             try {
@@ -154,6 +156,17 @@ async function handler(req: AuthenticatedRequest) {
           where: { audibleAsin: recommendation.audnexusAsin },
         });
 
+        // Target shelf (multi-library), kept when the book already has one. Without a chosen shelf it never refuses.
+        const shelf = await resolveShelfForSavedBook({
+          asin: recommendation.audnexusAsin,
+          title: recommendation.title,
+          saved: audiobook,
+          details: async () => routing,
+        });
+        const shelfFields = shelf.ok && (shelf.shelfMediaPath || shelf.shelfLibraryId)
+          ? { shelfMediaPath: shelf.shelfMediaPath, shelfLibraryId: shelf.shelfLibraryId }
+          : null;
+
         // If not, create it with year and series
         if (!audiobook) {
           audiobook = await prisma.audiobook.create({
@@ -167,11 +180,12 @@ async function handler(req: AuthenticatedRequest) {
               year,
               series,
               seriesPart,
+              ...shelfFields,
               status: 'requested',
             },
           });
           logger.debug(`Created audiobook ${audiobook.id} with year: ${year || 'none'}, series: ${series || 'none'}`);
-        } else if (year || series || seriesPart) {
+        } else if (year || series || seriesPart || shelfFields) {
           // Always update year/series if we have them from Audnexus (even if audiobook already has them)
           audiobook = await prisma.audiobook.update({
             where: { id: audiobook.id },
@@ -179,6 +193,7 @@ async function handler(req: AuthenticatedRequest) {
               ...(year && { year }),
               ...(series && { series }),
               ...(seriesPart && { seriesPart }),
+              ...shelfFields,
             },
           });
           logger.debug(`Updated audiobook ${audiobook.id} with year: ${year || 'unchanged'}, series: ${series || 'unchanged'}`);

@@ -5,7 +5,8 @@
 
 import { prisma } from '../db';
 import type { RMABLogger } from '../utils/logger';
-import { getAudibleService, type AudibleAudiobook } from '../integrations/audible.service';
+import type { AudibleAudiobook } from '../integrations/audible.service';
+import { resolveAudiobookDetails } from '../services/audible-details-resolver';
 import { stripHtml } from '../utils/strip-html';
 import { bookDetailValues, truncateRawText } from '../utils/metadata-text';
 
@@ -47,7 +48,7 @@ export async function readMetadataTaggingEnabled(logger: RMABLogger): Promise<bo
 }
 
 /**
- * At most one Audible details lookup per import, shared by the series backfill and
+ * At most one Audible details lookup per import (all shelf stores, ASINs are store-specific), shared by the series backfill and
  * the metadata tags. Resolves to null without an ASIN; never called until needed.
  * `fillSeries: false` when the series is already known (the tags never read it).
  */
@@ -58,7 +59,7 @@ export function createAudibleDetailsLoader(
   let pending: Promise<AudibleAudiobook | null> | undefined;
   return () => {
     if (!asin) return Promise.resolve(null);
-    pending ??= getAudibleService().getAudiobookDetails(asin, options);
+    pending ??= resolveAudiobookDetails(asin, undefined, options).then((resolved) => resolved?.audiobook ?? null);
     return pending;
   };
 }

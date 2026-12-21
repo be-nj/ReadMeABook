@@ -12,7 +12,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth, requireAdmin, AuthenticatedRequest } from '@/lib/middleware/auth';
 import { RMABLogger } from '@/lib/utils/logger';
-import { getAudibleService } from '@/lib/integrations/audible.service';
+import { searchShelfStores } from '@/lib/services/audible-details-resolver';
 import { getConfigService } from '@/lib/services/config.service';
 import { AUDIBLE_REGIONS } from '@/lib/types/audible';
 import { typedAsin } from '@/lib/utils/asin';
@@ -47,8 +47,8 @@ export async function GET(request: NextRequest) {
           const resolved = await resolveBookByAsin(asin, { fillSeries: false });
           books = resolved ? [resolved.match] : [];
         } else {
-          const found = await getAudibleService().search(q, 1, { ignoreLanguageFilter: true });
-          books = found.results.slice(0, MATCH_RESULT_LIMIT).map((b) => ({
+          const found = await searchShelfStores(q);
+          books = found.slice(0, MATCH_RESULT_LIMIT).map((b) => ({
             asin: b.asin, title: b.title, author: b.author, narrator: b.narrator,
             coverArtUrl: b.coverArtUrl, durationMinutes: b.durationMinutes,
           }));

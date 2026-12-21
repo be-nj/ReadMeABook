@@ -56,6 +56,7 @@ Allow admins to manually import audiobook files from the server filesystem into 
 - [ ] Request body: `{ audiobookId: string, folderPath: string }`
 - [x] Ebook import: body adds `requestId` (the ebook request) and `requestType: 'ebook'`. The stored request's type decides (a `requestType` that disagrees, or an unknown one → 400); the files must be ebook files directly in the folder (audio, `/`, `..` → 400), none selected = every ebook file in the folder. Recycles or creates only an **ebook** request (new one: `parentRequestId` = the book's delivered audiobook request) and queues `organize_files` with the ebook files as `selectedFiles`; the ebook branch imports the preferred one of them (`preferredEbookFile`, `EBOOK_EXTENSIONS` order). Logic: `src/lib/services/manual-import.service.ts`
 - [x] Current body: `{ audiobookId | asin | requestId, folderPath, selectedFiles?: string[], cleanupSource?: boolean, requestType?: 'audiobook' | 'ebook' }`. `selectedFiles` without `/` = files in the folder (stat-checked); with `/` = exact members of the multi-disc book set (`..`, `.`, absolute, backslash, `//`, NUL, `Extras/x` → 400). No `selectedFiles` on a disc-only folder: the route sends the book set itself, so the import and any source removal stay scoped to the book
+- [x] Store and shelf (multi-library): body adds `region` (store the ASIN came from) and, for an audiobook import, `shelfLibraryId` / `forceShelfOverride` from the details modal. Lookup: `region` → configured store → every shelf store. Shelf (`resolveShelfForSavedBook`): chosen → shelf whose folder holds the files → shelf saved on the book → language/audience; a younger-audience shelf without force → 409
 - [ ] Path validation: folderPath must be within allowed roots
 - [ ] Validates folder exists and contains audio files
 - [ ] If no existing request: creates request (status: `processing`) + queues `organize_files` job
@@ -78,6 +79,7 @@ Allow admins to manually import audiobook files from the server filesystem into 
 - [ ] `docker compose build readmeabook` succeeds with no errors
 
 ## Fixed Issues
+- **`Audiobook not found for the given ASIN` for a book the search shows:** the import looked only in the configured store and ignored the library chosen in the modal. Fixed: see AC-5, store and shelf
 - **Manual Import from an ebook request acted on the audiobook (#278):** the modal never passed the request type to `ManualImportBrowser`, so an ebook card listed only audio, accepted only audio, and recycled the book's **audiobook** request (even `available`), re-running the audiobook organize on the folder (with `cleanupSource` if ticked). Fixed: type flows card → modal → browser → browse/import APIs; an ebook import touches only ebook requests and files; its source cleanup removes only the imported ebook file, through the same delete guard
 
 ## Non-Goals

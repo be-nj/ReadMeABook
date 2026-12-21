@@ -79,6 +79,7 @@ describe('resolveBookByAsin', () => {
 
     expect(await resolveBookByAsin('B0AAAAAAA1')).toEqual({
       audiobookId: 'ab-1',
+      savedShelf: { shelfMediaPath: undefined, shelfLibraryId: undefined },
       match: { asin: 'B0AAAAAAA1', title: 'T', author: 'A', narrator: 'N', coverArtUrl: undefined },
     });
     expect(prismaMock.audibleCache.findUnique).not.toHaveBeenCalled();

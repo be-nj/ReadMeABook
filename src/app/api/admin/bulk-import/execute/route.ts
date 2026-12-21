@@ -20,6 +20,8 @@ import { approvalBypassMark, IMPORT_BLOCKING_STATUSES } from '@/lib/constants/re
 import { BULK_IMPORT_REFUSAL } from '@/lib/constants/bulk-import';
 import { asinShaped } from '@/lib/utils/asin';
 import { getImportBlock, resolveBookByAsin, type ResolvedBook } from '@/lib/utils/bulk-import-checks';
+import { lookUpBookDetails } from '@/lib/services/request-book-details';
+import { resolveShelfForSavedBook } from '@/lib/services/request-shelf';
 import { readJsonBody, BULK_IMPORT_JSON_BODY_LIMIT_BYTES } from '@/lib/utils/request-body';
 
 const logger = RMABLogger.create('API.Admin.BulkImport.Execute');
@@ -278,6 +280,22 @@ export async function POST(request: NextRequest) {
                 },
               });
               requestId = newReq.id;
+            }
+
+            // Target shelf (multi-library): the organize step imports into its folder and scans its library
+            const routed = book;
+            const shelf = await resolveShelfForSavedBook({
+              asin,
+              title: book.match.title,
+              saved: book.savedShelf,
+              folderPath: normalizedPath,
+              details: async () => routed.routing ?? lookUpBookDetails(asin, { fillSeries: false }),
+            });
+            if (shelf.ok && (shelf.shelfMediaPath || shelf.shelfLibraryId)) {
+              await prisma.audiobook.update({
+                where: { id: audiobookId },
+                data: { shelfMediaPath: shelf.shelfMediaPath, shelfLibraryId: shelf.shelfLibraryId },
+              });
             }
 
             // Queue organize_files job (pass specific files if scanner provided them)

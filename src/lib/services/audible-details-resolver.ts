@@ -91,3 +91,25 @@ export async function resolveAudiobookDetails(
 
   return null;
 }
+
+/**
+ * Text search for files already on disk (bulk import), in any language: the global store, then each
+ * other shelf store until one has results.
+ */
+export async function searchShelfStores(query: string): Promise<AudibleAudiobook[]> {
+  const service = getAudibleService();
+  const found = (await service.search(query, 1, { ignoreLanguageFilter: true })).results;
+  if (found.length > 0) return found;
+  let searched: AudibleRegion | undefined;
+  try {
+    searched = service.getRegion();
+  } catch {
+    searched = undefined;
+  }
+  for (const region of await getShelfRegions()) {
+    if (region === searched) continue;
+    const { results } = await getAudibleService(region).search(query, 1, { ignoreLanguageFilter: true });
+    if (results.length > 0) return results;
+  }
+  return found;
+}

@@ -11,7 +11,8 @@ import { requireAuth, requireAdmin, AuthenticatedRequest } from '@/lib/middlewar
 import { prisma } from '@/lib/db';
 import { RMABLogger } from '@/lib/utils/logger';
 import { discoverAudiobooks, cleanSearchString } from '@/lib/utils/bulk-import-scanner';
-import { getAudibleService } from '@/lib/integrations/audible.service';
+import { searchShelfStores } from '@/lib/services/audible-details-resolver';
+import { lookUpBookDetails } from '@/lib/services/request-book-details';
 import { getImportBlock, loadImportRoots, isInMediaFolder } from '@/lib/utils/bulk-import-checks';
 import { readJsonBody } from '@/lib/utils/request-body';
 import { catalogTitleFitsFolder, extractDigitAsinCandidate } from '@/lib/utils/bulk-import-asin';
@@ -146,7 +147,6 @@ export async function POST(request: NextRequest) {
             });
 
             // Phase 2: Match each audiobook against Audible
-            const audibleService = getAudibleService();
             const importRoots = await loadImportRoots();
             const results: any[] = [];
             // Region language, read once, and only when a folder holds an all-digit ASIN candidate
@@ -176,7 +176,7 @@ export async function POST(request: NextRequest) {
                 // keyword text search. Fall back to text search if the lookup fails.
                 if (book.extractedAsin) {
                   try {
-                    const asinResult = await audibleService.getAudiobookDetails(book.extractedAsin, { fillSeries: false });
+                    const asinResult = await lookUpBookDetails(book.extractedAsin, { fillSeries: false });
                     if (asinResult) {
                       match = asinResult;
                     }
@@ -190,7 +190,7 @@ export async function POST(request: NextRequest) {
                   const candidate = extractDigitAsinCandidate(book.folderName);
                   if (candidate) {
                     try {
-                      const candidateResult = await audibleService.getAudiobookDetails(candidate, { fillSeries: false });
+                      const candidateResult = await lookUpBookDetails(candidate, { fillSeries: false });
                       if (candidateResult) {
                         candidateLangConfig ??= getLanguageForRegion(await getConfigService().getAudibleRegion());
                         if (catalogTitleFitsFolder(candidateResult.title, book.folderName, candidateLangConfig)) {
@@ -215,10 +215,7 @@ export async function POST(request: NextRequest) {
                     ? cleanSearchString(book.folderName)
                     : book.searchTerm;
                   // The files are already on disk: match them in any language
-                  const searchResult = await audibleService.search(textSearchTerm, 1, { ignoreLanguageFilter: true });
-                  if (searchResult.results.length > 0) {
-                    match = searchResult.results[0];
-                  }
+                  match = (await searchShelfStores(textSearchTerm))[0] ?? null;
                 }
 
                 if (match) {

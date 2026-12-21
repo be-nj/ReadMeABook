@@ -12,7 +12,9 @@ import { requireAuth, requireAdmin, AuthenticatedRequest } from '@/lib/middlewar
 import { prisma } from '@/lib/db';
 import { getJobQueueService } from '@/lib/services/job-queue.service';
 import { RMABLogger } from '@/lib/utils/logger';
-import { getAudibleService } from '@/lib/integrations/audible.service';
+import type { AudibleAudiobook } from '@/lib/integrations/audible.service';
+import { lookUpBookDetails } from '@/lib/services/request-book-details';
+import { resolveShelfForSavedBook } from '@/lib/services/request-shelf';
 import { readJsonBody } from '@/lib/utils/request-body';
 import { resolveManualSelection } from '@/lib/utils/disc-layout-fs';
 import { claimImportRequest, resolveEbookSelection, resolveImportTarget } from '@/lib/services/manual-import.service';
@@ -32,6 +34,14 @@ export async function POST(request: NextRequest) {
         const body = bodyResult.data;
         const { folderPath, asin, cleanupSource, selectedFiles, requestId: targetRequestId, requestType } = body;
         let { audiobookId } = body;
+        // The dialog's store and shelf (multi-library)
+        const region = typeof body.region === 'string' ? body.region : undefined;
+        const shelfOverride = typeof body.shelfLibraryId === 'string' ? body.shelfLibraryId : undefined;
+
+        // At most one successful lookup per import; ASINs are store-specific, so every shelf's stores are tried
+        let details: AudibleAudiobook | null = null;
+        const lookUp = async (bookAsin: string) =>
+          (details ??= await lookUpBookDetails(bookAsin, region ? { region } : undefined));
 
         // Validate selectedFiles if provided
         if (selectedFiles !== undefined) {
@@ -166,8 +176,7 @@ export async function POST(request: NextRequest) {
             } else {
               // Not in DB — fetch live from Audnexus and create a record
               try {
-                const audibleService = getAudibleService();
-                const liveData = await audibleService.getAudiobookDetails(asin);
+                const liveData = await lookUp(asin);
                 if (liveData) {
                   const newBook = await prisma.audiobook.create({
                     data: {
@@ -222,8 +231,7 @@ export async function POST(request: NextRequest) {
         // Enrich missing series/year data from Audnexus (mirrors request-creator.service.ts)
         if (audiobook.audibleAsin && (!audiobook.series || !audiobook.year)) {
           try {
-            const audibleService = getAudibleService();
-            const audnexusData = await audibleService.getAudiobookDetails(audiobook.audibleAsin);
+            const audnexusData = await lookUp(audiobook.audibleAsin);
 
             if (audnexusData) {
               const updates: Record<string, any> = {};
@@ -261,6 +269,21 @@ export async function POST(request: NextRequest) {
           }
         }
 
+        // Target shelf of an audiobook import: checked before a request is touched, saved once it is claimed
+        const bookAsin = audiobook.audibleAsin;
+        const shelf = kind === 'audiobook' ? await resolveShelfForSavedBook({
+          asin: bookAsin ?? '',
+          title: audiobook.title,
+          saved: audiobook,
+          folderPath: normalizedPath,
+          shelfOverride,
+          force: body.forceShelfOverride === true, // admin-only route
+          details: async () => (bookAsin ? lookUp(bookAsin) : null),
+        }) : null;
+        if (shelf && !shelf.ok) {
+          return NextResponse.json({ error: shelf.message }, { status: 409 });
+        }
+
         // Recycle or create the request of this type; an ebook import never touches the audiobook request
         const claim = await claimImportRequest({ kind, audiobookId, userId: req.user!.id, stored });
         if (!claim.ok) {
@@ -268,6 +291,13 @@ export async function POST(request: NextRequest) {
         }
         const { requestId } = claim;
         logger.info(`${claim.recycled ? 'Recycled existing' : 'Created new'} ${kind} request ${requestId} for manual import`);
+
+        if (shelf?.ok && (shelf.shelfMediaPath || shelf.shelfLibraryId)) {
+          await prisma.audiobook.update({
+            where: { id: audiobook.id },
+            data: { shelfMediaPath: shelf.shelfMediaPath, shelfLibraryId: shelf.shelfLibraryId },
+          });
+        }
 
         // Queue organize_files job (the processor branches on the request's type)
         const jobQueue = getJobQueueService();

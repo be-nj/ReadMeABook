@@ -1,0 +1,148 @@
+/**
+ * Component: Import Store and Shelf Routing Tests (manual import, bulk import, BookDate)
+ * Documentation: documentation/features/multi-library-prd.md
+ *
+ * A book whose ASIN exists only in a shelf's store (not the configured one) is found, and an
+ * import is filed into the chosen shelf, else the one matching the book.
+ */
+
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { NextRequest } from 'next/server';
+import { createPrismaMock } from '../helpers/prisma';
+
+const prismaMock = createPrismaMock();
+const jobQueueMock = vi.hoisted(() => ({
+  addOrganizeJob: vi.fn(async () => undefined), hasQueuedImport: vi.fn(async () => false),
+  addSearchJob: vi.fn(async () => undefined), addNotificationJob: vi.fn(async () => undefined),
+}));
+const getShelvesMock = vi.hoisted(() => vi.fn());
+const fsMock = vi.hoisted(() => ({ stat: vi.fn(), readdir: vi.fn(), realpath: vi.fn(async (p: string) => p) }));
+/** store -> ASIN -> details; the global service is the `de` store */
+const stores = vi.hoisted(() => ({ asked: [] as string[], books: {} as Record<string, Record<string, unknown>>, search: {} as Record<string, unknown[]> }));
+
+vi.mock('@/lib/db', () => ({ prisma: prismaMock }));
+vi.mock('@/lib/middleware/auth', () => {
+  const asAdmin = (req: { user?: unknown }, handler: (r: unknown) => unknown) => {
+    req.user = { id: 'admin-1', role: 'admin' };
+    return handler(req);
+  };
+  return { requireAuth: asAdmin, requireAdmin: (_req: unknown, handler: () => unknown) => handler() };
+});
+vi.mock('@/lib/services/job-queue.service', () => ({ getJobQueueService: () => jobQueueMock }));
+vi.mock('@/lib/services/config.service', () => ({
+  getConfigService: () => ({ get: async () => null, getShelves: getShelvesMock, getAudibleRegion: async () => 'de' }),
+}));
+vi.mock('@/lib/utils/audiobook-matcher', () => ({ findPlexMatch: async () => null }));
+vi.mock('@/lib/integrations/audible.service', () => ({
+  getAudibleService: (region = 'de') => ({
+    getRegion: () => region,
+    getAudiobookDetails: async (asin: string) => { stores.asked.push(region); return stores.books[region]?.[asin] ?? null; },
+    search: async () => ({ results: stores.search[region] ?? [] }),
+  }),
+}));
+vi.mock('fs/promises', () => ({ default: fsMock, ...fsMock }));
+
+const ASIN = 'B0STORE001';
+const FOLDER = '/downloads/complete';
+const SHELVES = [
+  { libraryId: 'en-lib', language: 'en', audience: 'adult', region: 'us', regions: ['us', 'uk'], mediaPath: '/m/en', isPrimary: true },
+  { libraryId: 'de-lib', language: 'de', audience: 'adult', region: 'de', regions: ['de'], mediaPath: '/m/de', isPrimary: false },
+  { libraryId: 'kids-lib', language: 'de', audience: 'kids', region: 'de', regions: ['de'], mediaPath: '/m/kids', isPrimary: false },
+];
+const book = (language: string) => ({ asin: ASIN, title: 'Book', author: 'Author', language, genres: [], releaseDate: '2007-05-29', series: 'Series' });
+const rows = new Map<string, Record<string, unknown>>();
+const post = (path: string, body: unknown) =>
+  new NextRequest(`http://localhost${path}`, { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json' } });
+const shelfUpdates = () => prismaMock.audiobook.update.mock.calls.map(([a]: [{ data: Record<string, unknown> }]) => a.data).filter((d: object) => 'shelfLibraryId' in d);
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  rows.clear();
+  stores.asked = [];
+  stores.books = { us: { [ASIN]: book('english') } };
+  stores.search = {};
+  getShelvesMock.mockResolvedValue(SHELVES);
+  fsMock.stat.mockResolvedValue({ isDirectory: () => true, isFile: () => true, size: 1 });
+  fsMock.readdir.mockResolvedValue([{ name: 'Book.m4b', isFile: () => true, isDirectory: () => false }]);
+  prismaMock.configuration.findUnique.mockImplementation(async ({ where }: { where: { key: string } }) => (where.key === 'download_dir' ? { value: '/downloads' } : null));
+  prismaMock.audiobook.findFirst.mockImplementation(async () => [...rows.values()][0] ?? null);
+  prismaMock.audiobook.findUnique.mockImplementation(async ({ where }: { where: { id: string } }) => rows.get(where.id) ?? null);
+  prismaMock.audiobook.create.mockImplementation(async ({ data }: { data: object }) => {
+    const row = { id: 'ab-1', shelfMediaPath: null, shelfLibraryId: null, ...data };
+    rows.set('ab-1', row);
+    return row;
+  });
+  prismaMock.audiobook.update.mockImplementation(async ({ data }: { data: object }) => ({ id: 'ab-1', ...data }));
+  prismaMock.audibleCache.findUnique.mockResolvedValue(null);
+  prismaMock.plexLibrary.findMany.mockResolvedValue([]);
+  prismaMock.request.findMany.mockResolvedValue([]);
+  prismaMock.request.findFirst.mockResolvedValue(null);
+  prismaMock.request.create.mockResolvedValue({ id: 'req-1' });
+});
+
+describe('manual import', () => {
+  const run = async (extra: object = {}) => {
+    const { POST } = await import('@/app/api/admin/manual-import/route');
+    return POST(post('/api/admin/manual-import', { asin: ASIN, folderPath: FOLDER, selectedFiles: ['Book.m4b'], ...extra }));
+  };
+
+  it('finds a book that only another shelf store has and files it there', async () => {
+    expect((await run()).status).toBe(200);
+    expect(stores.asked).toEqual(['de', 'us']);
+    expect(prismaMock.audiobook.create).toHaveBeenCalledWith({ data: expect.objectContaining({ audibleAsin: ASIN, title: 'Book' }) });
+    expect(shelfUpdates()).toEqual([{ shelfLibraryId: 'en-lib', shelfMediaPath: '/m/en' }]);
+    expect(jobQueueMock.addOrganizeJob).toHaveBeenCalled();
+  });
+
+  it('asks the sent store first and uses the shelf chosen in the dialog', async () => {
+    expect((await run({ region: 'us', shelfLibraryId: 'de-lib' })).status).toBe(200);
+    expect(stores.asked).toEqual(['us']);
+    expect(shelfUpdates()).toEqual([{ shelfLibraryId: 'de-lib', shelfMediaPath: '/m/de' }]);
+  });
+
+  it('refuses a shelf for a younger audience before a request exists, unless forced', async () => {
+    expect((await run({ shelfLibraryId: 'kids-lib' })).status).toBe(409);
+    expect(prismaMock.request.create).not.toHaveBeenCalled();
+    expect(jobQueueMock.addOrganizeJob).not.toHaveBeenCalled();
+    expect(shelfUpdates()).toEqual([]);
+
+    expect((await run({ shelfLibraryId: 'kids-lib', forceShelfOverride: true })).status).toBe(200);
+    expect(shelfUpdates()).toEqual([{ shelfLibraryId: 'kids-lib', shelfMediaPath: '/m/kids' }]);
+  });
+
+  it('still answers 404 when no store has the book', async () => {
+    stores.books = {};
+    expect((await run()).status).toBe(404);
+    expect(stores.asked).toEqual(['de', 'us', 'uk']);
+  });
+});
+
+describe('bulk import', () => {
+  it('finds the book in another shelf store and files it by language', async () => {
+    const { POST } = await import('@/app/api/admin/bulk-import/execute/route');
+    const response = await POST(post('/api/admin/bulk-import/execute', { imports: [{ folderPath: '/downloads/Book', asin: ASIN, audioFiles: ['Book.m4b'] }] }));
+    expect((await response.json()).results[0]).toMatchObject({ success: true });
+    expect(shelfUpdates()).toEqual([{ shelfLibraryId: 'en-lib', shelfMediaPath: '/m/en' }]);
+  });
+
+  it('the text search goes on to the other shelf stores when the configured one has nothing', async () => {
+    const { searchShelfStores } = await import('@/lib/services/audible-details-resolver');
+    stores.search = { uk: [book('english')] };
+    expect(await searchShelfStores('Book')).toEqual([book('english')]);
+    stores.search = { de: [book('german')], uk: [book('english')] };
+    expect(await searchShelfStores('Book')).toEqual([book('german')]);
+  });
+});
+
+describe('BookDate swipe', () => {
+  it('files a swiped book into the shelf of its language', async () => {
+    stores.books = { de: { [ASIN]: book('german') } };
+    prismaMock.bookDateRecommendation.findUnique.mockResolvedValue({ id: 'rec-1', userId: 'admin-1', title: 'Book', author: 'Author', audnexusAsin: ASIN });
+    prismaMock.user.findUnique.mockResolvedValue({ role: 'admin', autoApproveRequests: null, plexUsername: 'admin' });
+    const { POST } = await import('@/app/api/bookdate/swipe/route');
+    const response = await POST(post('/api/bookdate/swipe', { recommendationId: 'rec-1', action: 'right' }));
+    expect(response.status).toBe(200);
+    expect(prismaMock.audiobook.create).toHaveBeenCalledWith({ data: expect.objectContaining({ shelfLibraryId: 'de-lib', shelfMediaPath: '/m/de' }) });
+    expect(prismaMock.request.create).toHaveBeenCalled();
+  });
+});

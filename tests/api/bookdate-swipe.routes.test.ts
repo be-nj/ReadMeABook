@@ -70,7 +70,7 @@ describe('BookDate swipe — release-date gate', () => {
       userId: 'user-1',
       title: 'Future Book',
       author: 'Future Author',
-      audnexusAsin: 'ASIN-FUTURE',
+      audnexusAsin: 'B0FUTURE01',
     } as any);
     prismaMock.bookDateSwipe.create.mockResolvedValueOnce({} as any);
     audibleServiceMock.getAudiobookDetails.mockResolvedValueOnce({
@@ -81,7 +81,7 @@ describe('BookDate swipe — release-date gate', () => {
       id: 'ab-future',
       title: 'Future Book',
       author: 'Future Author',
-      audibleAsin: 'ASIN-FUTURE',
+      audibleAsin: 'B0FUTURE01',
     } as any);
     prismaMock.request.findFirst.mockResolvedValueOnce(null);
     prismaMock.user.findUnique.mockResolvedValueOnce({

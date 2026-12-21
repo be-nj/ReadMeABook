@@ -15,6 +15,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { fetchWithAuth } from '@/lib/utils/api';
+import type { ShelfChoice } from '@/lib/hooks/useRequests';
 import { FolderArrowDownIcon, XMarkIcon } from '@heroicons/react/24/outline';
 import { RootEntry, DirectoryEntry, AudioFileEntry, SlideDirection } from './manual-import/types';
 import { BrowsePhase } from './manual-import/BrowsePhase';
@@ -29,7 +30,11 @@ interface ManualImportBrowserProps {
     title: string;
     author: string;
     coverArtUrl?: string;
+    /** Audible store the ASIN came from */
+    region?: string;
   };
+  /** Shelf chosen in the details modal (audiobook import, multi-library) */
+  shelfChoice?: ShelfChoice;
   /** 'ebook' when opened from an ebook request: lists and imports ebook files for that request. */
   requestType?: 'audiobook' | 'ebook';
   /** The ebook request being imported (sent with an ebook import; the server checks its type). */
@@ -43,6 +48,7 @@ export function ManualImportBrowser({
   onClose,
   onSuccess,
   audiobook,
+  shelfChoice,
   requestType = 'audiobook',
   requestId,
 }: ManualImportBrowserProps) {
@@ -236,8 +242,9 @@ export function ManualImportBrowser({
           folderPath: selectedPath,
           selectedFiles: fileNames,
           cleanupSource,
-          // An ebook import names its request; an audiobook import sends what it always did
-          ...(isEbook ? { requestId, requestType } : {}),
+          ...(audiobook.region ? { region: audiobook.region } : {}),
+          // An ebook import names its request; an audiobook import names the shelf chosen in the dialog
+          ...(isEbook ? { requestId, requestType } : shelfChoice),
         }),
       });
       const data = await res.json();

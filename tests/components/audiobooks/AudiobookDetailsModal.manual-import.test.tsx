@@ -30,10 +30,12 @@ vi.mock('@/lib/hooks/useRequests', () => ({
 }));
 vi.mock('@/components/requests/InteractiveTorrentSearchModal', () => ({ InteractiveTorrentSearchModal: () => null }));
 vi.mock('@/components/audiobooks/ManualImportBrowser', () => ({
-  ManualImportBrowser: ({ requestType, requestId }: { requestType?: string; requestId?: string }) => (
-    <div data-testid="manual-import" data-request-type={requestType ?? ''} data-request-id={requestId ?? ''} />
+  ManualImportBrowser: ({ requestType, requestId, audiobook, shelfChoice }: { requestType?: string; requestId?: string; audiobook: { region?: string }; shelfChoice?: unknown }) => (
+    <div data-testid="manual-import" data-request-type={requestType ?? ''} data-request-id={requestId ?? ''} data-region={audiobook.region ?? ''} data-shelf={JSON.stringify(shelfChoice ?? null)} />
   ),
 }));
+const fetchWithAuthMock = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/utils/api', async (importOriginal) => ({ ...(await importOriginal<object>()), fetchWithAuth: fetchWithAuthMock }));
 vi.mock('next/image', () => ({ __esModule: true, default: () => null }));
 
 async function openManualImport(props: Record<string, unknown>) {
@@ -47,6 +49,7 @@ async function openManualImport(props: Record<string, unknown>) {
 describe('AudiobookDetailsModal Manual Import', () => {
   beforeEach(() => {
     useAuthMock.mockReturnValue({ user: { id: 'admin-1', username: 'admin', role: 'admin' } });
+    fetchWithAuthMock.mockResolvedValue({ ok: false, json: async () => ({}) });
   });
 
   it('an ebook request card opens an ebook import for that request', async () => {
@@ -59,6 +62,19 @@ describe('AudiobookDetailsModal Manual Import', () => {
     const browser = await openManualImport({ requestStatus: 'failed', requestId: 'req-ab', requestType: 'audiobook' });
     expect(browser).toHaveAttribute('data-request-type', 'audiobook');
     expect(browser).toHaveAttribute('data-request-id', '');
+  });
+
+  it('hands the store of the search result and the chosen shelf to the import', async () => {
+    fetchWithAuthMock.mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        shelves: [{ libraryId: 'en-lib', label: 'English', region: 'us', audience: 'adult', mediaPath: '/m/en', isPrimary: true }],
+        resolved: { libraryId: 'en-lib', mediaPath: '/m/en' }, reason: null, language: 'en', audience: 'adult',
+      }),
+    });
+    const browser = await openManualImport({ region: 'us' });
+    expect(browser).toHaveAttribute('data-region', 'us');
+    expect(browser).toHaveAttribute('data-shelf', JSON.stringify({ shelfLibraryId: 'en-lib' }));
   });
 
   it('a book opened without a request imports an audiobook', async () => {

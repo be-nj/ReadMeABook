@@ -11,7 +11,7 @@ import fs from 'fs/promises';
 import path from 'path';
 import { prisma } from '@/lib/db';
 import { IMPORT_BLOCKING_STATUSES } from '@/lib/constants/request-statuses';
-import { getAudibleService } from '@/lib/integrations/audible.service';
+import { lookUpBookDetails } from '@/lib/services/request-book-details';
 import { getMediaDir } from '@/lib/utils/media-dir';
 
 export interface ImportBlock {
@@ -93,6 +93,10 @@ export interface ResolvedBook {
   match: BookMatch;
   /** The existing audiobooks row (database hit). */
   audiobookId?: string;
+  /** The shelf saved on the existing row */
+  savedShelf?: { shelfMediaPath: string | null; shelfLibraryId: string | null };
+  /** Language and genres (shelf routing), when a live lookup ran */
+  routing?: { language?: string; genres?: string[] };
   /** Set when there is no audiobooks row yet: the import creates it from this. */
   newRecord?: NewAudiobookData;
 }
@@ -101,7 +105,7 @@ const orUndefined = <T>(value: T | null | undefined): T | undefined => value ?? 
 
 /**
  * Read-only resolve in the import's order: audiobooks row, then audible_cache, then a live lookup
- * (Audnexus, then the catalog, in the configured region). Null when not found; a live lookup that
+ * (Audnexus, then the catalog, in the configured region, then in every shelf's stores). Null when not found; a live lookup that
  * throws propagates. The match dialog shows exactly what the import would store.
  */
 export async function resolveBookByAsin(asin: string, { fillSeries = true }: { fillSeries?: boolean } = {}): Promise<ResolvedBook | null> {
@@ -109,6 +113,7 @@ export async function resolveBookByAsin(asin: string, { fillSeries = true }: { f
   if (existing) {
     return {
       audiobookId: existing.id,
+      savedShelf: { shelfMediaPath: existing.shelfMediaPath, shelfLibraryId: existing.shelfLibraryId },
       match: { asin, title: existing.title, author: existing.author, narrator: orUndefined(existing.narrator), coverArtUrl: orUndefined(existing.coverArtUrl) },
     };
   }
@@ -124,10 +129,11 @@ export async function resolveBookByAsin(asin: string, { fillSeries = true }: { f
     };
   }
 
-  const live = await getAudibleService().getAudiobookDetails(asin, { fillSeries });
+  const live = await lookUpBookDetails(asin, { fillSeries });
   if (!live) return null;
   return {
     match: { asin, title: live.title, author: live.author, narrator: live.narrator, coverArtUrl: live.coverArtUrl, durationMinutes: live.durationMinutes },
+    routing: { language: live.language, genres: live.genres },
     newRecord: {
       audibleAsin: asin, title: live.title, author: live.author, coverArtUrl: live.coverArtUrl, narrator: live.narrator,
       series: live.series, seriesPart: live.seriesPart, seriesAsin: live.seriesAsin,

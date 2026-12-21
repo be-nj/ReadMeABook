@@ -62,7 +62,7 @@ describe('Admin manual-import route', () => {
     vi.resetModules();
 
     authRequest = { user: { id: 'admin-1', role: 'admin' } };
-    requestBody = { asin: 'B00TEST0001', folderPath: '/bookdrop/author/title' };
+    requestBody = { asin: 'B00TEST001', folderPath: '/bookdrop/author/title' };
 
     requireAuthMock.mockImplementation((_req: any, handler: any) => handler(authRequest));
     requireAdminMock.mockImplementation((_req: any, handler: any) => handler());
@@ -86,7 +86,7 @@ describe('Admin manual-import route', () => {
 
     // Audnexus returns live data
     audibleServiceMock.getAudiobookDetails.mockResolvedValueOnce({
-      asin: 'B00TEST0001',
+      asin: 'B00TEST001',
       title: 'Live Title',
       author: 'Live Author',
       coverArtUrl: 'https://example.com/cover.jpg',
@@ -100,7 +100,7 @@ describe('Admin manual-import route', () => {
     // audiobook.create returns the new record
     prismaMock.audiobook.create.mockResolvedValueOnce({
       id: 'ab-new',
-      audibleAsin: 'B00TEST0001',
+      audibleAsin: 'B00TEST001',
       title: 'Live Title',
       author: 'Live Author',
       status: 'pending',
@@ -109,7 +109,7 @@ describe('Admin manual-import route', () => {
     // audiobook.findUnique for the verification step
     prismaMock.audiobook.findUnique.mockResolvedValueOnce({
       id: 'ab-new',
-      audibleAsin: 'B00TEST0001',
+      audibleAsin: 'B00TEST001',
       title: 'Live Title',
       author: 'Live Author',
       status: 'pending',
@@ -129,11 +129,11 @@ describe('Admin manual-import route', () => {
 
     expect(response.status).toBe(200);
     expect(payload.success).toBe(true);
-    expect(audibleServiceMock.getAudiobookDetails).toHaveBeenCalledWith('B00TEST0001');
+    expect(audibleServiceMock.getAudiobookDetails).toHaveBeenCalledWith('B00TEST001');
     expect(prismaMock.audiobook.create).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({
-          audibleAsin: 'B00TEST0001',
+          audibleAsin: 'B00TEST001',
           title: 'Live Title',
           author: 'Live Author',
         }),
@@ -178,12 +178,12 @@ describe('Admin manual-import route', () => {
   it('uses existing audiobook record when ASIN is in DB', async () => {
     prismaMock.audiobook.findFirst.mockResolvedValueOnce({
       id: 'ab-existing',
-      audibleAsin: 'B00TEST0001',
+      audibleAsin: 'B00TEST001',
     });
 
     prismaMock.audiobook.findUnique.mockResolvedValueOnce({
       id: 'ab-existing',
-      audibleAsin: 'B00TEST0001',
+      audibleAsin: 'B00TEST001',
       title: 'Existing Title',
       author: 'Existing Author',
       status: 'pending',
@@ -207,9 +207,9 @@ describe('Admin manual-import route', () => {
   });
 
   it('recycles a failed request in place and resets its automatic re-request count (#409)', async () => {
-    prismaMock.audiobook.findFirst.mockResolvedValueOnce({ id: 'ab-existing', audibleAsin: 'B00TEST0001' });
+    prismaMock.audiobook.findFirst.mockResolvedValueOnce({ id: 'ab-existing', audibleAsin: 'B00TEST001' });
     prismaMock.audiobook.findUnique.mockResolvedValueOnce({
-      id: 'ab-existing', audibleAsin: 'B00TEST0001', title: 'Existing Title', author: 'Existing Author',
+      id: 'ab-existing', audibleAsin: 'B00TEST001', title: 'Existing Title', author: 'Existing Author',
       status: 'pending', series: 'Series', year: 2020,
     });
     prismaMock.request.findFirst.mockResolvedValueOnce({ id: 'req-old', status: 'failed', autoRerequestCount: 4 });
@@ -235,9 +235,9 @@ describe('Admin manual-import route', () => {
     ['its import is queued or running', () => jobQueueMock.hasQueuedImport.mockResolvedValueOnce(true), 409, 'An import for this request is already queued or running'],
     ['the check fails', () => jobQueueMock.hasQueuedImport.mockRejectedValueOnce(new Error('Redis connection lost')), 503, 'Could not check whether an import for this request is already queued; try again'],
   ])('refuses to recycle a failed request when %s: nothing written or queued', async (_label, arrange, status, error) => {
-    prismaMock.audiobook.findFirst.mockResolvedValueOnce({ id: 'ab-existing', audibleAsin: 'B00TEST0001' });
+    prismaMock.audiobook.findFirst.mockResolvedValueOnce({ id: 'ab-existing', audibleAsin: 'B00TEST001' });
     prismaMock.audiobook.findUnique.mockResolvedValueOnce({
-      id: 'ab-existing', audibleAsin: 'B00TEST0001', title: 'Existing Title', author: 'Existing Author',
+      id: 'ab-existing', audibleAsin: 'B00TEST001', title: 'Existing Title', author: 'Existing Author',
       status: 'pending', series: 'Series', year: 2020,
     });
     prismaMock.request.findFirst.mockResolvedValueOnce({ id: 'req-old', status: 'failed', userId: 'admin-1' });
@@ -257,7 +257,7 @@ describe('Admin manual-import route', () => {
   it('uses audibleCache when ASIN is not in audiobook table but is cached', async () => {
     prismaMock.audiobook.findFirst.mockResolvedValueOnce(null);
     prismaMock.audibleCache.findUnique.mockResolvedValueOnce({
-      asin: 'B00TEST0001',
+      asin: 'B00TEST001',
       title: 'Cached Title',
       author: 'Cached Author',
       coverArtUrl: 'https://example.com/cached.jpg',
@@ -267,7 +267,7 @@ describe('Admin manual-import route', () => {
     // audiobook.create from cache
     prismaMock.audiobook.create.mockResolvedValueOnce({
       id: 'ab-from-cache',
-      audibleAsin: 'B00TEST0001',
+      audibleAsin: 'B00TEST001',
       title: 'Cached Title',
       author: 'Cached Author',
       status: 'pending',
@@ -275,7 +275,7 @@ describe('Admin manual-import route', () => {
 
     prismaMock.audiobook.findUnique.mockResolvedValueOnce({
       id: 'ab-from-cache',
-      audibleAsin: 'B00TEST0001',
+      audibleAsin: 'B00TEST001',
       title: 'Cached Title',
       author: 'Cached Author',
       status: 'pending',
