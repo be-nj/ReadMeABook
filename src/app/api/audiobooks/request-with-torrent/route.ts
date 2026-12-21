@@ -21,6 +21,7 @@ import { hideStoredPick } from '@/lib/services/request-detail-query';
 import { readJsonBody } from '@/lib/utils/request-body';
 import { resolveAutoApprove } from '@/lib/utils/permissions';
 import { isExplicitMarkOn } from '@/lib/services/audiobookshelf/explicit-flag';
+import { resolveRequestShelf } from '@/lib/services/request-shelf';
 import { coverForRequestedBook, detailsForNewBook, lookUpBookDetails, type BookDetailsSource } from '@/lib/services/request-book-details';
 
 const logger = RMABLogger.create('API.RequestWithTorrent');
@@ -55,7 +56,7 @@ export async function POST(request: NextRequest) {
       const bodyResult = await readJsonBody(req);
       if (!bodyResult.ok) return bodyResult.response;
       const body = bodyResult.data;
-      const { audiobook, torrent: pickedTorrent, explicit: explicitSent } = RequestWithTorrentSchema.parse(body);
+      const { audiobook, torrent: pickedTorrent, explicit: explicitSent, shelfLibraryId: shelfOverride, forceShelfOverride } = RequestWithTorrentSchema.parse(body);
       const explicit = explicitSent === true && (await isExplicitMarkOn()); // ignored while the setting is off (#542)
 
       // Only magnet links or Prowlarr download links may be fetched on the user's behalf
@@ -118,8 +119,10 @@ export async function POST(request: NextRequest) {
       let year: number | undefined;
       let series: string | undefined;
       let seriesPart: string | undefined;
+      let bookLanguage: string | undefined;
+      let bookGenres: string[] | undefined;
       try {
-        const audnexusData = await lookUpBookDetails(audiobook.asin);
+        const audnexusData = await lookUpBookDetails(audiobook.asin, audiobook.region ? { region: audiobook.region } : undefined);
         lookedUp = audnexusData;
 
         if (audnexusData?.releaseDate) {
@@ -134,6 +137,9 @@ export async function POST(request: NextRequest) {
           }
         }
 
+        bookLanguage = audnexusData?.language || undefined;
+        bookGenres = audnexusData?.genres;
+
         // Extract series data
         if (audnexusData?.series) {
           series = audnexusData.series;
@@ -146,6 +152,20 @@ export async function POST(request: NextRequest) {
       } catch (error) {
         logger.warn(`Failed to fetch Audnexus data for ASIN ${audiobook.asin}: ${error instanceof Error ? error.message : 'Unknown error'}`);
       }
+
+      // Target shelf (multi-library), as for a plain request: the import goes to its folder and library
+      const shelf = await resolveRequestShelf({
+        asin: audiobook.asin,
+        title: audiobook.title,
+        language: bookLanguage,
+        genres: bookGenres,
+        shelfOverride,
+        force: forceShelfOverride === true && req.user.role === 'admin',
+      });
+      if (!shelf.ok) {
+        return NextResponse.json({ error: 'UnsafeAudienceOverride', message: shelf.message }, { status: 409 });
+      }
+      const { shelfMediaPath, shelfLibraryId } = shelf;
 
       // Try to find existing audiobook record by ASIN
       let audiobookRecord = await prisma.audiobook.findFirst({
@@ -162,11 +182,13 @@ export async function POST(request: NextRequest) {
             year,
             series,
             seriesPart,
+            shelfMediaPath,
+            shelfLibraryId,
             status: 'requested',
           },
         });
         logger.debug(`Created audiobook ${audiobookRecord.id} with year: ${year || 'none'}, series: ${series || 'none'}`);
-      } else if (year || series || seriesPart) {
+      } else if (year || series || seriesPart || shelfMediaPath || shelfLibraryId) {
         // Always update year/series if we have them from Audnexus (even if audiobook already has them)
         audiobookRecord = await prisma.audiobook.update({
           where: { id: audiobookRecord.id },
@@ -174,6 +196,8 @@ export async function POST(request: NextRequest) {
             ...(year && { year }),
             ...(series && { series }),
             ...(seriesPart && { seriesPart }),
+            ...(shelfMediaPath && { shelfMediaPath }),
+            ...(shelfLibraryId && { shelfLibraryId }),
           },
         });
         logger.debug(`Updated audiobook ${audiobookRecord.id} with year: ${year || 'unchanged'}, series: ${series || 'unchanged'}`);

@@ -16,6 +16,8 @@ export const RequestWithTorrentSchema = z.object({
     durationMinutes: z.number().optional(),
     releaseDate: z.string().optional(),
     rating: z.number().nullable().optional(),
+    /** Audible store the ASIN came from; tried first for the details */
+    region: z.string().nullable().optional(),
   }),
   torrent: z.object({
     guid: z.string(),
@@ -36,4 +38,8 @@ export const RequestWithTorrentSchema = z.object({
   }),
   /** Mark the request Explicit (#542); a re-request keeps the replaced request's mark either way */
   explicit: z.boolean().optional(),
+  /** Shelf (library) chosen in the request dialog; automatic routing without it */
+  shelfLibraryId: z.string().optional(),
+  /** Admin-only: force the shelf even when it is for a younger audience than the book */
+  forceShelfOverride: z.boolean().optional(),
 });

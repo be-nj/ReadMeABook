@@ -15,11 +15,10 @@
 
 import { prisma } from '@/lib/db';
 import { getJobQueueService } from '@/lib/services/job-queue.service';
-import { getConfigService } from '@/lib/services/config.service';
+import { resolveRequestShelf } from '@/lib/services/request-shelf';
 import { RMABLogger } from '@/lib/utils/logger';
 import { shouldWaitForRelease } from '@/lib/services/release-gate';
 import { seedAsin, getSiblingAsins } from '@/lib/services/works.service';
-import { selectShelf, guessAudience, isAudienceDowngrade } from '@/lib/utils/shelf-router';
 import { isLibraryCoverSource, sanitizeCoverArtUrl } from '@/lib/utils/cover-art-url';
 import { createRequestReplacing, RE_REQUESTABLE_STATUSES, RequestAlreadyReplacedError } from '@/lib/services/request-rerequest';
 import { decideAutoReRequest, removedFromLibrarySkip, type AutoReRequestGo } from '@/lib/services/auto-rerequest';
@@ -164,50 +163,16 @@ export async function createRequestForUser(
   // Resolve the target shelf (multi-library routing). Stored on the audiobook so
   // the organize step files the download into the right library path. Falls back
   // to the global media_dir downstream when no shelf matches.
-  let shelfMediaPath: string | null = null;
-  let shelfLibraryId: string | null = null;
-
-  // Load shelves (best-effort; routing is optional).
-  let shelves: Awaited<ReturnType<ReturnType<typeof getConfigService>['getShelves']>> = [];
-  try {
-    shelves = await getConfigService().getShelves();
-  } catch (error) {
-    logger.warn(`Shelf routing failed for ASIN ${audiobook.asin}: ${error instanceof Error ? error.message : 'Unknown error'}`);
-  }
-
-  if (shelves.length > 0) {
-    // An explicit override (from the request dialog) wins over auto-routing.
-    const overridden = shelfOverride
-      ? shelves.find((s) => s.libraryId === shelfOverride)
-      : undefined;
-    if (overridden) {
-      // Guard: never let a manual override file a book into a shelf for a
-      // younger audience than the book itself (e.g. an adult title into a kids
-      // library) unless an admin explicitly forces it.
-      const bookAudience = guessAudience(bookGenres);
-      if (isAudienceDowngrade(bookAudience, overridden.audience) && !forceShelfOverride) {
-        return {
-          success: false,
-          reason: 'unsafe_audience_override',
-          message: `"${audiobook.title}" looks like a ${bookAudience} title; filing it into a ${overridden.audience} library is blocked. An admin can force this.`,
-        };
-      }
-      shelfMediaPath = overridden.mediaPath || null;
-      shelfLibraryId = overridden.libraryId || null;
-      logger.info(`Shelf override for "${audiobook.title}" -> library ${shelfLibraryId}${forceShelfOverride ? ' (forced)' : ''}`);
-    } else {
-      if (shelfOverride) {
-        logger.warn(`Shelf override "${shelfOverride}" matched no configured shelf; falling back to auto-routing`);
-      }
-      const route = selectShelf({ language: bookLanguage, genres: bookGenres }, shelves);
-      if (route.shelf) {
-        shelfMediaPath = route.shelf.mediaPath || null;
-        shelfLibraryId = route.shelf.libraryId || null;
-      } else {
-        logger.info(`No shelf auto-matched for "${audiobook.title}" (${route.reason}); will use default media path`);
-      }
-    }
-  }
+  const shelf = await resolveRequestShelf({
+    asin: audiobook.asin,
+    title: audiobook.title,
+    language: bookLanguage,
+    genres: bookGenres,
+    shelfOverride,
+    force: forceShelfOverride,
+  });
+  if (!shelf.ok) return { success: false, reason: shelf.reason, message: shelf.message };
+  const { shelfMediaPath, shelfLibraryId } = shelf;
 
   // Cover: a user's request takes the looked-up cover, else a sent Audible image (or cached thumbnail), else none
   const safeCoverArtUrl = automatic

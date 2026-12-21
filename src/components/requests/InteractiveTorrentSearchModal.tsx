@@ -23,6 +23,7 @@ import {
   useSelectEbook,
   useInteractiveSearchEbookByAsin,
   useSelectEbookByAsin,
+  type ShelfChoice,
 } from '@/lib/hooks/useRequests';
 import { useReplaceWithTorrent } from '@/lib/hooks/useReportedIssues';
 import { Audiobook } from '@/lib/hooks/useAudiobooks';
@@ -58,6 +59,7 @@ interface InteractiveTorrentSearchModalProps {
   replaceIssueId?: string; // Optional - when set, confirm handler calls replace endpoint instead
   onConfirm?: (torrent: TorrentResult) => Promise<void>; // Optional - overrides default confirm handler
   explicit?: boolean; // Optional - new request from the details modal is marked Explicit (#542)
+  shelfChoice?: ShelfChoice; // Optional - shelf picked in the details modal, for a new request (multi-library)
   beforeSelect?: () => Promise<void>; // Optional - runs before select-torrent on an existing request; a throw stops the pick and shows its message (#542)
 }
 
@@ -114,6 +116,7 @@ export function InteractiveTorrentSearchModal({
   replaceIssueId,
   onConfirm,
   explicit,
+  shelfChoice,
   beforeSelect,
 }: InteractiveTorrentSearchModalProps) {
   // Hooks for existing audiobook request flow
@@ -338,7 +341,7 @@ export function InteractiveTorrentSearchModal({
         await selectTorrent(requestId, confirmTorrent);
       } else {
         if (!fullAudiobook) throw new Error('Audiobook data required to create request');
-        await requestWithTorrent(fullAudiobook, confirmTorrent, { explicit });
+        await requestWithTorrent(fullAudiobook, confirmTorrent, { explicit, ...shelfChoice });
       }
       onSuccess?.(outcome);
       setConfirmTorrent(null);

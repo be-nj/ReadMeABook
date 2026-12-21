@@ -171,6 +171,13 @@ export function useRequest(requestId: string) {
   };
 }
 
+/** Shelf chosen in the request dialog (multi-library); without it the server routes the book */
+export interface ShelfChoice {
+  shelfLibraryId?: string;
+  /** Admin-only: file it there even though the shelf is for a younger audience */
+  forceShelfOverride?: boolean;
+}
+
 export function useCreateRequest() {
   const { accessToken } = useAuth();
   const [isLoading, setIsLoading] = useState(false);
@@ -178,7 +185,7 @@ export function useCreateRequest() {
 
   const createRequest = async (
     audiobook: Audiobook,
-    options?: { skipAutoSearch?: boolean; explicit?: boolean; shelfLibraryId?: string; forceShelfOverride?: boolean }
+    options?: { skipAutoSearch?: boolean; explicit?: boolean } & ShelfChoice
   ) => {
     if (!accessToken) {
       throw new Error('Not authenticated');
@@ -456,7 +463,7 @@ export function useRequestWithTorrent() {
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const requestWithTorrent = async (audiobook: Audiobook, torrent: any, options?: { explicit?: boolean }) => {
+  const requestWithTorrent = async (audiobook: Audiobook, torrent: any, options?: { explicit?: boolean } & ShelfChoice) => {
     if (!accessToken) {
       throw new Error('Not authenticated');
     }
@@ -470,7 +477,13 @@ export function useRequestWithTorrent() {
         headers: {
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ audiobook, torrent, ...(options?.explicit ? { explicit: true } : {}) }),
+        body: JSON.stringify({
+          audiobook,
+          torrent,
+          ...(options?.explicit ? { explicit: true } : {}),
+          ...(options?.shelfLibraryId ? { shelfLibraryId: options.shelfLibraryId } : {}),
+          ...(options?.forceShelfOverride ? { forceShelfOverride: true } : {}),
+        }),
       });
 
       const data = await response.json();

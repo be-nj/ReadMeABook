@@ -185,6 +185,11 @@ export function AudiobookDetailsModal({
   // Block the request when a non-admin picks a downgrade, or an admin hasn't forced it.
   const downgradeBlocked = isDowngrade && (!isAdmin || !forceOverride);
 
+  // Sent with a new request, plain or from Interactive Search
+  const shelfChoice = selectedShelf
+    ? { shelfLibraryId: selectedShelf, ...(isDowngrade && isAdmin && forceOverride ? { forceShelfOverride: true } : {}) }
+    : undefined;
+
   // Sync local status when the prop changes (e.g. page data refreshes)
   useEffect(() => {
     setLocalRequestStatus(requestStatus ?? null);
@@ -282,11 +287,7 @@ export function AudiobookDetailsModal({
     try {
       await createRequest(
         { ...audiobook, region: region ?? audiobook.region },
-        {
-          explicit: sendExplicit,
-          ...(selectedShelf ? { shelfLibraryId: selectedShelf } : {}),
-          ...(selectedShelf && isDowngrade && isAdmin && forceOverride ? { forceShelfOverride: true } : {}),
-        }
+        { explicit: sendExplicit, ...shelfChoice }
       );
       setLocalRequestStatus('pending');
       onStatusChange?.('pending');
@@ -895,7 +896,7 @@ export function AudiobookDetailsModal({
               {!isAvailable && status.type !== 'available' && !accessRequest && (user?.role === 'admin' || user?.permissions?.interactiveSearch !== false) && (
                 <button
                   onClick={handleInteractiveSearch}
-                  disabled={!user}
+                  disabled={!user || (!isEbookRequest && !advanceRequestId && downgradeBlocked)}
                   className="p-3 rounded-xl bg-purple-100 dark:bg-purple-900/30 text-purple-600 dark:text-purple-400 hover:bg-purple-200 dark:hover:bg-purple-900/50 transition-colors disabled:opacity-50"
                   title="Interactive Search"
                 >
@@ -1017,8 +1018,9 @@ export function AudiobookDetailsModal({
               title: audiobook.title,
               author: audiobook.author,
             }}
-            fullAudiobook={audiobook}
+            fullAudiobook={{ ...audiobook, region: region ?? audiobook.region }}
             explicit={sendExplicit}
+            shelfChoice={shelfChoice}
             beforeSelect={markBeforeAdvance}
           />
         </div>,

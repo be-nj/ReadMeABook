@@ -125,6 +125,29 @@ describe('InteractiveTorrentSearchModal', () => {
     expect(onClose).toHaveBeenCalled();
   });
 
+  it('sends the shelf chosen in the details modal with the pick (multi-library)', async () => {
+    searchByAudiobookMock.mockResolvedValueOnce([baseResult]);
+    requestWithTorrentMock.mockResolvedValueOnce(undefined);
+    const fullAudiobook = { asin: 'ASIN-1', title: 'Test Book', author: 'Test Author', region: 'de' };
+    const { InteractiveTorrentSearchModal } = await import('@/components/requests/InteractiveTorrentSearchModal');
+
+    render(
+      <InteractiveTorrentSearchModal
+        isOpen={true}
+        onClose={vi.fn()}
+        audiobook={{ title: 'Test Book', author: 'Test Author' }}
+        fullAudiobook={fullAudiobook as any}
+        shelfChoice={{ shelfLibraryId: 'de-lib' }}
+      />
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Get' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Download' }));
+
+    await waitFor(() => {
+      expect(requestWithTorrentMock).toHaveBeenCalledWith(fullAudiobook, baseResult, { explicit: undefined, shelfLibraryId: 'de-lib' });
+    });
+  });
+
   it('searches by audiobook data and requests with torrent', async () => {
     searchByAudiobookMock.mockResolvedValueOnce([baseResult]);
     requestWithTorrentMock.mockResolvedValueOnce(undefined);
