@@ -10,7 +10,7 @@ import { createPrismaMock } from '../helpers/prisma';
 let authRequest: any;
 
 const prismaMock = createPrismaMock();
-const jobQueueMock = vi.hoisted(() => ({ addSearchJob: vi.fn(), addOrganizeJob: vi.fn(), addNotificationJob: vi.fn().mockResolvedValue(undefined) }));
+const jobQueueMock = vi.hoisted(() => ({ addSearchJob: vi.fn(), addOrganizeJob: vi.fn(), addNotificationJob: vi.fn().mockResolvedValue(undefined), hasQueuedImport: vi.fn(async () => false) }));
 const requireAuthMock = vi.hoisted(() => vi.fn());
 const qbtMock = vi.hoisted(() => ({ getTorrent: vi.fn() }));
 const sabnzbdMock = vi.hoisted(() => ({ getNZB: vi.fn() }));
@@ -127,13 +127,13 @@ describe('Request by ID API routes', () => {
       userId: 'user-1',
       status: 'pending',
       user: { plexUsername: 'testuser' },
+      audiobookId: 'ab-1',
+      type: 'audiobook',
       audiobook: { id: 'ab-1', title: 'Test Book', author: 'Test Author' },
     });
-    prismaMock.request.update.mockResolvedValueOnce({
-      id: 'req-2',
-      status: 'cancelled',
-      audiobook: { id: 'ab-1', title: 'Test Book', author: 'Test Author' },
-    });
+    // The conditional flip wrote the row; the request has no download yet
+    prismaMock.request.updateMany.mockResolvedValueOnce({ count: 1 });
+    prismaMock.downloadHistory.findFirst.mockResolvedValueOnce(null);
 
     const { PATCH } = await import('@/app/api/requests/[id]/route');
     const response = await PATCH({} as any, { params: Promise.resolve({ id: 'req-2' }) });
@@ -141,6 +141,12 @@ describe('Request by ID API routes', () => {
 
     expect(response.status).toBe(200);
     expect(payload.request.status).toBe('cancelled');
+    expect(payload.download).toBe('none');
+    expect(prismaMock.request.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: 'req-2', deletedAt: null, status: 'pending' },
+      data: expect.objectContaining({ status: 'cancelled', cancelledAt: expect.any(Date) }),
+    }));
+    expect(prismaMock.request.update).not.toHaveBeenCalled();
     expect(jobQueueMock.addNotificationJob).toHaveBeenCalledWith(
       'request_cancelled',
       'req-2',
@@ -157,13 +163,12 @@ describe('Request by ID API routes', () => {
       userId: 'user-1',
       status: 'awaiting_approval',
       user: { plexUsername: 'testuser' },
+      audiobookId: 'ab-ap',
+      type: 'audiobook',
       audiobook: { id: 'ab-ap', title: 'Approval Book', author: 'Some Author' },
     });
-    prismaMock.request.update.mockResolvedValueOnce({
-      id: 'req-ap',
-      status: 'cancelled',
-      audiobook: { id: 'ab-ap', title: 'Approval Book', author: 'Some Author' },
-    });
+    prismaMock.request.updateMany.mockResolvedValueOnce({ count: 1 });
+    prismaMock.downloadHistory.findFirst.mockResolvedValueOnce(null);
 
     const { PATCH } = await import('@/app/api/requests/[id]/route');
     const response = await PATCH({} as any, { params: Promise.resolve({ id: 'req-ap' }) });
@@ -171,7 +176,7 @@ describe('Request by ID API routes', () => {
 
     expect(response.status).toBe(200);
     expect(payload.request.status).toBe('cancelled');
-    expect(prismaMock.request.update).toHaveBeenCalledWith(
+    expect(prismaMock.request.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({ selectedTorrent: Prisma.DbNull }),
       })
@@ -271,6 +276,28 @@ describe('Request by ID API routes', () => {
       author: 'Author',
       asin: 'ASIN-2',
     });
+  });
+
+  it.each([
+    ['an owner', { id: 'user-1', role: 'user' }, undefined],
+    ['an admin', { id: 'admin-1', role: 'admin' }, { downloadUrl: 'http://prowlarr:9696/1/download?link=abc' }],
+  ])('a retry answers %s with the stored pick as the GET does', async (_label, user, expectedPick) => {
+    authRequest.user = user;
+    authRequest.json.mockResolvedValue({ action: 'retry' });
+    prismaMock.request.findFirst
+      .mockResolvedValueOnce({ id: 'req-3', userId: 'user-1', status: 'failed' })
+      .mockResolvedValueOnce({ id: 'req-3', userId: 'user-1', audiobook: { id: 'ab-2', title: 'Title', author: 'Author' } });
+    prismaMock.request.update.mockResolvedValueOnce({
+      id: 'req-3', status: 'pending', audiobook: { id: 'ab-2' },
+      selectedTorrent: { downloadUrl: 'http://prowlarr:9696/1/download?apikey=test-prowlarr-key&link=abc' },
+    });
+
+    const { PATCH } = await import('@/app/api/requests/[id]/route');
+    const payload = await (await PATCH({} as never, { params: Promise.resolve({ id: 'req-3' }) })).json();
+
+    expect(payload.success).toBe(true);
+    expect(JSON.stringify(payload)).not.toContain('test-prowlarr-key');
+    expect(payload.request.selectedTorrent).toEqual(expectedPick);
   });
 
   it('retries an import via qBittorrent download history', async () => {
@@ -433,28 +460,52 @@ describe('Request by ID API routes', () => {
     expect(payload.error).toBe('ValidationError');
   });
 
-  it('allows admins to delete requests', async () => {
-    authRequest.user = { id: 'admin-1', role: 'admin' };
-    prismaMock.request.delete.mockResolvedValueOnce({});
+  // #629: imports wait behind a cap of two, so a request can sit at warn/awaiting_import with its import queued
+  it('Retry answers 409 ImportQueued and queues nothing when an import is queued or running; an access request still gets 409 AccessRequest first', async () => {
+    authRequest.json.mockResolvedValue({ action: 'retry' });
+    prismaMock.request.findFirst.mockResolvedValueOnce({ id: 'req-q', userId: 'user-1', status: 'awaiting_import' });
+    jobQueueMock.hasQueuedImport.mockResolvedValueOnce(true);
+    const { PATCH } = await import('@/app/api/requests/[id]/route');
 
-    const { DELETE } = await import('@/app/api/requests/[id]/route');
-    const response = await DELETE({} as any, { params: Promise.resolve({ id: 'req-4' }) });
-    const payload = await response.json();
+    const response = await PATCH({} as never, { params: Promise.resolve({ id: 'req-q' }) });
 
-    expect(response.status).toBe(200);
-    expect(payload.success).toBe(true);
-    expect(prismaMock.request.delete).toHaveBeenCalledWith({ where: { id: 'req-4' } });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: 'ImportQueued', message: 'An import for this request is already queued or running' });
+    expect(jobQueueMock.hasQueuedImport).toHaveBeenCalledWith('req-q');
+    expect(prismaMock.request.findFirst).toHaveBeenCalledTimes(1); // no download-history read
+    expect(jobQueueMock.addOrganizeJob).not.toHaveBeenCalled();
+    expect(prismaMock.request.update).not.toHaveBeenCalled();
+
+    // An access request is refused before the check runs
+    jobQueueMock.hasQueuedImport.mockClear();
+    prismaMock.request.findFirst.mockResolvedValueOnce({ id: 'req-access', userId: 'user-1', status: 'awaiting_import' });
+    prismaMock.request.count.mockResolvedValueOnce(1);
+    const access = await PATCH({} as never, { params: Promise.resolve({ id: 'req-access' }) });
+    expect(access.status).toBe(409);
+    expect((await access.json()).error).toBe('AccessRequest');
+    expect(jobQueueMock.hasQueuedImport).not.toHaveBeenCalled();
   });
 
-  it('blocks delete for non-admin users', async () => {
-    authRequest.user = { id: 'user-2', role: 'user' };
+  it('Retry answers 503 and queues nothing when the queued-import check fails', async () => {
+    authRequest.json.mockResolvedValue({ action: 'retry' });
+    prismaMock.request.findFirst.mockResolvedValueOnce({ id: 'req-e', userId: 'user-1', status: 'warn' });
+    jobQueueMock.hasQueuedImport.mockRejectedValueOnce(new Error('Redis connection lost'));
+    const { PATCH } = await import('@/app/api/requests/[id]/route');
 
-    const { DELETE } = await import('@/app/api/requests/[id]/route');
-    const response = await DELETE({} as any, { params: Promise.resolve({ id: 'req-9' }) });
-    const payload = await response.json();
+    const response = await PATCH({} as never, { params: Promise.resolve({ id: 'req-e' }) });
 
-    expect(response.status).toBe(403);
-    expect(payload.error).toBe('Forbidden');
+    expect(response.status).toBe(503);
+    expect((await response.json()).error).toBe('ImportCheckFailed');
+    expect(prismaMock.request.findFirst).toHaveBeenCalledTimes(1);
+    expect(jobQueueMock.addOrganizeJob).not.toHaveBeenCalled();
+    expect(prismaMock.request.update).not.toHaveBeenCalled();
+  });
+
+  it('has no DELETE handler: the raw hard delete is gone (admin delete is /api/admin/requests/:id)', async () => {
+    const route = await import('@/app/api/requests/[id]/route');
+
+    expect((route as Record<string, unknown>).DELETE).toBeUndefined();
+    expect(prismaMock.request.delete).not.toHaveBeenCalled();
   });
 });
 

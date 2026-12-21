@@ -12,19 +12,25 @@ import { getProwlarrConnection } from '../integrations/prowlarr-connection';
 import { isMagnetUri, toConfiguredProwlarrUrl } from '../utils/prowlarr-url';
 import { RMABLogger } from '../utils/logger';
 import { isTransientConnectionError } from '../utils/connection-errors';
-import { markRequestFailedUnlessStopped, updateRequestUnlessStopped } from '../utils/request-stop-guard';
+import { getRequestStopReason, markRequestFailedUnlessStopped, updateRequestUnlessStopped } from '../utils/request-stop-guard';
+import { stopCancelledDownload } from '../services/cancelled-download';
+import { grabFailedMessage, grabFailureLogLine } from '../utils/grab-failure';
 import { addAutoBlock } from '../services/blocklist.service';
+import { isLastAttempt, notifyChainEndedFailed, type BullAttempt } from './client-failure';
 import {
   DownloadSourceError,
   UnusableDownloadSourceError,
   isRetryableDownloadSourceError,
+  type AddDownloadOptions,
+  type AddDownloadResult,
   type IDownloadClient,
 } from '../interfaces/download-client.interface';
 
 /** Bull's view of this run: attemptsMade > 0 means an earlier attempt failed (a retry). */
-export interface DownloadAttempt {
-  attemptsMade?: number;
-}
+export type DownloadAttempt = BullAttempt;
+
+/** Closing notification when the grab of a chain's next release fails for good (#332) */
+const CHAIN_GRAB_FAILED = 'Download failed: the next release could not be added to the download client';
 
 /**
  * A held usenet job that waits paused (#329): resumed only when RMAB added that job for an
@@ -45,6 +51,14 @@ async function resumeHeldJob(client: IDownloadClient, id: string, logger: Return
   } catch (error) {
     logger.warn(`Could not resume paused ${client.clientType} job ${id}`, { error: error instanceof Error ? error.message : String(error) });
   }
+}
+
+/** An uploaded .torrent's bytes to a torrent client that takes them; any other client fails for good */
+async function addUploadedTorrent(client: IDownloadClient, base64: string, options: AddDownloadOptions): Promise<AddDownloadResult> {
+  if (client.protocol !== 'torrent' || !client.addTorrentData) {
+    throw new Error(`${client.clientType} cannot add a .torrent file`);
+  }
+  return client.addTorrentData(Buffer.from(base64, 'base64'), options);
 }
 
 /**
@@ -97,7 +111,7 @@ export async function processDownloadTorrent(payload: DownloadTorrentPayload, at
     // indexers like NZBFinder). The fetcher sends the key only to Prowlarr download hops.
     const prowlarr = await getProwlarrConnection();
     const sourceAuth = prowlarr.apiKey
-      ? { prowlarrBaseUrl: prowlarr.baseUrl, apiKey: prowlarr.apiKey }
+      ? { prowlarrBaseUrl: prowlarr.baseUrl, apiKey: prowlarr.apiKey, serverType: prowlarr.serverType }
       : undefined;
 
     // Last temporary (429/5xx) failure, so a later unusable release cannot hide it from Bull's retry
@@ -127,18 +141,22 @@ export async function processDownloadTorrent(payload: DownloadTorrentPayload, at
       let infoHash: string | undefined;
       let paused: boolean | undefined;
       try {
-        ({ id: downloadClientId, alreadyInClient, infoHash, paused } = await client.addDownload(
-          // Prowlarr links go to the configured base (scheme, port, credentials); others as-is
-          toConfiguredProwlarrUrl(candidate.downloadUrl, prowlarr.base, { withCredentials: true }) ?? candidate.downloadUrl,
-          {
-            category,
-            priority: 'normal',
-            sourceAuth,
-            ...(isRetry ? { retry: true } : {}),
-            // SABnzbd matches a job it already holds by the release title (#329)
-            ...(protocol === 'usenet' ? { releaseTitle: candidate.title } : {}),
-          }
-        ));
+        const addOptions = {
+          category,
+          priority: 'normal' as const,
+          sourceAuth,
+          ...(isRetry ? { retry: true } : {}),
+          // SABnzbd matches a job it already holds by the release title (#329)
+          ...(protocol === 'usenet' ? { releaseTitle: candidate.title } : {}),
+        };
+        // An admin-uploaded .torrent (Add Torrent): its bytes, from the job data only, never a candidate field
+        ({ id: downloadClientId, alreadyInClient, infoHash, paused } = payload.torrentFile && candidate === torrent
+          ? await addUploadedTorrent(client, payload.torrentFile, addOptions)
+          : await client.addDownload(
+            // Prowlarr links (also ones published on a proxy's address) go to the configured base; others as-is
+            toConfiguredProwlarrUrl(candidate.downloadUrl, prowlarr.base, { withCredentials: true, serverType: prowlarr.serverType }) ?? candidate.downloadUrl,
+            addOptions
+          ));
       } catch (error) {
         if (error instanceof UnusableDownloadSourceError) {
           // This release can't be fetched (bad redirect, malformed magnet, ...): try the next one
@@ -169,11 +187,14 @@ export async function processDownloadTorrent(payload: DownloadTorrentPayload, at
         }
 
         const contextualError = new DownloadSourceError(
-          `Grab failed: ${candidate.indexer} returned HTTP ${error.status} while fetching "${candidate.title}" through Prowlarr`,
+          grabFailedMessage(error, candidate.indexer, candidate.title, prowlarr.serverType),
           error.status,
           error.sourceUrl,
-          error
+          error,
+          error.failure
         );
+        // The answering host goes to the job log only, never to the request's message
+        logger.warn(grabFailureLogLine(error, prowlarr.serverType), { indexer: candidate.indexer, candidate: candidateIndex + 1 });
 
         if (!isRetryableDownloadSourceError(error)) {
           throw contextualError;
@@ -241,6 +262,13 @@ export async function processDownloadTorrent(payload: DownloadTorrentPayload, at
 
       logger.info(`Created download history record: ${downloadHistory.id}`);
 
+      // A cancel that landed during the add found no download to stop: stop it now
+      if ((await getRequestStopReason(requestId)) === 'cancelled') {
+        const step = await stopCancelledDownload(requestId);
+        logger.info(`Request ${requestId} was cancelled while its download was added: download ${step.outcome} (${step.detail})`);
+        return { success: true, message: 'Request cancelled while its download was added', requestId, download: step.outcome };
+      }
+
       // Send grab notification (non-blocking — failures here don't fail the download)
       const jobQueue = getJobQueueService();
       const grabMessage = `${candidate.title} via ${candidate.indexer} (${client.clientType})`;
@@ -256,14 +284,13 @@ export async function processDownloadTorrent(payload: DownloadTorrentPayload, at
         logger.error('Failed to queue grab notification', { error: error instanceof Error ? error.message : String(error) });
       });
 
-      // Trigger monitor download job with initial delay
-      await jobQueue.addMonitorJob(
-        requestId,
-        downloadHistory.id,
-        downloadClientId,
-        client.clientType,
-        3 // Wait 3 seconds before first check
-      );
+      // Trigger monitor download job with initial delay; an automatic grab carries its chain count (#332)
+      const monitorArgs = [requestId, downloadHistory.id, downloadClientId, client.clientType, 3] as const; // 3 s before the first check
+      if (payload.clientFailures !== undefined) {
+        await jobQueue.addMonitorJob(...monitorArgs, undefined, undefined, undefined, undefined, { clientFailures: payload.clientFailures });
+      } else {
+        await jobQueue.addMonitorJob(...monitorArgs);
+      }
 
       logger.info(`Started monitoring job for request ${requestId} (${client.clientType}, 3s initial delay)`);
 
@@ -295,12 +322,17 @@ export async function processDownloadTorrent(payload: DownloadTorrentPayload, at
           ? `All ranked release grabs were temporarily unavailable for request ${requestId}, allowing Bull to retry`
           : `Download client unreachable for request ${requestId}, allowing Bull to retry`
       );
+      // The last attempt: the failed handler ends the request failed, so a chain ends here (#332)
+      if (isLastAttempt(attempt) && !(await getRequestStopReason(requestId))) {
+        await notifyChainEndedFailed(payload.clientFailures, requestId, CHAIN_GRAB_FAILED, logger);
+      }
     } else {
       // Permanent error — mark request as failed immediately (a cancel is left in place)
-      await markRequestFailedUnlessStopped(
+      const marked = await markRequestFailedUnlessStopped(
         requestId,
         error instanceof Error ? error.message : 'Failed to add download to client'
       );
+      if (marked && isLastAttempt(attempt)) await notifyChainEndedFailed(payload.clientFailures, requestId, CHAIN_GRAB_FAILED, logger);
     }
 
     throw error;

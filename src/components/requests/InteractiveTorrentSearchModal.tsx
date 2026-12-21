@@ -28,6 +28,7 @@ import { useReplaceWithTorrent } from '@/lib/hooks/useReportedIssues';
 import { Audiobook } from '@/lib/hooks/useAudiobooks';
 import { fetchWithAuth } from '@/lib/utils/api';
 import { normalizeReleaseKey } from '@/lib/utils/release-key';
+import { SearchFailureNotice } from './SearchFailureNotice';
 
 interface BlockedReleaseLookup {
   /** normalized release key → reason text */
@@ -56,6 +57,8 @@ interface InteractiveTorrentSearchModalProps {
   searchMode?: 'audiobook' | 'ebook'; // Search mode - defaults to audiobook
   replaceIssueId?: string; // Optional - when set, confirm handler calls replace endpoint instead
   onConfirm?: (torrent: TorrentResult) => Promise<void>; // Optional - overrides default confirm handler
+  explicit?: boolean; // Optional - new request from the details modal is marked Explicit (#542)
+  beforeSelect?: () => Promise<void>; // Optional - runs before select-torrent on an existing request; a throw stops the pick and shows its message (#542)
 }
 
 // Format relative time from publish date
@@ -110,28 +113,31 @@ export function InteractiveTorrentSearchModal({
   searchMode = 'audiobook',
   replaceIssueId,
   onConfirm,
+  explicit,
+  beforeSelect,
 }: InteractiveTorrentSearchModalProps) {
   // Hooks for existing audiobook request flow
-  const { searchTorrents: searchByRequestId, isLoading: isSearchingByRequest, error: searchByRequestError } = useInteractiveSearch();
+  const { searchTorrents: searchByRequestId, isLoading: isSearchingByRequest, error: searchByRequestError, searchFailures: byRequestFailures } = useInteractiveSearch();
   const { selectTorrent, isLoading: isSelectingTorrent, error: selectTorrentError } = useSelectTorrent();
 
   // Hook for reported issue replacement flow
   const { replaceWithTorrent, isLoading: isReplacing, error: replaceError } = useReplaceWithTorrent();
 
   // Hooks for new audiobook flow
-  const { searchTorrents: searchByAudiobook, isLoading: isSearchingByAudiobook, error: searchByAudiobookError } = useSearchTorrents();
+  const { searchTorrents: searchByAudiobook, isLoading: isSearchingByAudiobook, error: searchByAudiobookError, searchFailures: byAudiobookFailures } = useSearchTorrents();
   const { requestWithTorrent, isLoading: isRequestingWithTorrent, error: requestWithTorrentError } = useRequestWithTorrent();
 
   // Hooks for ebook flow (request ID-based - admin)
-  const { searchEbooks, isLoading: isSearchingEbooks, error: searchEbooksError } = useInteractiveSearchEbook();
+  const { searchEbooks, isLoading: isSearchingEbooks, error: searchEbooksError, searchFailures: ebookFailures } = useInteractiveSearchEbook();
   const { selectEbook, isLoading: isSelectingEbook, error: selectEbookError } = useSelectEbook();
 
   // Hooks for ebook flow (ASIN-based - user)
-  const { searchEbooks: searchEbooksByAsin, isLoading: isSearchingEbooksByAsin, error: searchEbooksByAsinError } = useInteractiveSearchEbookByAsin();
+  const { searchEbooks: searchEbooksByAsin, isLoading: isSearchingEbooksByAsin, error: searchEbooksByAsinError, searchFailures: ebookByAsinFailures } = useInteractiveSearchEbookByAsin();
   const { selectEbook: selectEbookByAsin, isLoading: isSelectingEbookByAsin, error: selectEbookByAsinError } = useSelectEbookByAsin();
 
   const [results, setResults] = useState<(RankedTorrent & { qualityScore?: number; source?: string; ebookFormat?: string })[]>([]);
   const [confirmTorrent, setConfirmTorrent] = useState<TorrentResult | null>(null);
+  const [beforeSelectError, setBeforeSelectError] = useState<string | null>(null);
   const [blockedLookup, setBlockedLookup] = useState<BlockedReleaseLookup>(EMPTY_BLOCKED_LOOKUP);
 
   // Per locked decision #3, interactive search is NOT filtered — it shows
@@ -148,7 +154,11 @@ export function InteractiveTorrentSearchModal({
   // Stable close handler via ref
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
-  const handleClose = useCallback(() => { onCloseRef.current(); }, []);
+  // The running confirm (#542): one at a time; backing out (Esc, close) clears it, so a run
+  // still saving the mark stops before select-torrent
+  const confirmRunRef = useRef<object | null>(null);
+  const handleClose = useCallback(() => { confirmRunRef.current = null; onCloseRef.current(); }, []);
+  useEffect(() => () => { confirmRunRef.current = null; }, []);
 
   // Determine which mode we're in
   const isEbookMode = searchMode === 'ebook';
@@ -167,13 +177,19 @@ export function InteractiveTorrentSearchModal({
       : isEbookMode
         ? (useAsinMode ? isSelectingEbookByAsin : isSelectingEbook)
         : (hasRequestId ? isSelectingTorrent : isRequestingWithTorrent);
-  const error = replaceIssueId
+  const error = beforeSelectError || (replaceIssueId
     ? (replaceError || (hasRequestId ? searchByRequestError : searchByAudiobookError))
     : isEbookMode
       ? (useAsinMode ? (searchEbooksByAsinError || selectEbookByAsinError) : (searchEbooksError || selectEbookError))
       : (hasRequestId
           ? (searchByRequestError || selectTorrentError)
-          : (searchByAudiobookError || requestWithTorrentError));
+          : (searchByAudiobookError || requestWithTorrentError)));
+
+  // Some or all indexer searches failed (#522): shown instead of a bare "nothing found"
+  const searchFailures = isEbookMode
+    ? (useAsinMode ? ebookByAsinFailures : ebookFailures)
+    : (hasRequestId ? byRequestFailures : byAudiobookFailures);
+  const allSearchesFailed = !!searchFailures && searchFailures.failed >= searchFailures.total;
 
   // Mount tracking for portal
   useEffect(() => { setMounted(true); }, []);
@@ -235,6 +251,7 @@ export function InteractiveTorrentSearchModal({
     const handleEsc = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (confirmTorrent) {
+          confirmRunRef.current = null;
           setConfirmTorrent(null);
         } else {
           handleClose();
@@ -286,8 +303,11 @@ export function InteractiveTorrentSearchModal({
   };
 
   const handleConfirmDownload = async () => {
-    if (!confirmTorrent) return;
+    if (!confirmTorrent || confirmRunRef.current) return;
+    const run = {};
+    confirmRunRef.current = run;
     let outcome: { needsApproval?: boolean } | undefined;
+    setBeforeSelectError(null);
     try {
       if (onConfirm) {
         // Custom confirm handler (e.g., admin approve-with-torrent flow)
@@ -307,10 +327,18 @@ export function InteractiveTorrentSearchModal({
         }
         outcome = { needsApproval: result?.needsApproval === true };
       } else if (hasRequestId) {
+        if (beforeSelect) {
+          setIsCustomConfirming(true); // Download and Cancel stay disabled while the mark saves
+          await beforeSelect().catch((err: unknown) => {
+            setBeforeSelectError(err instanceof Error ? err.message : String(err));
+            throw err;
+          });
+          if (confirmRunRef.current !== run) return; // backed out while it saved
+        }
         await selectTorrent(requestId, confirmTorrent);
       } else {
         if (!fullAudiobook) throw new Error('Audiobook data required to create request');
-        await requestWithTorrent(fullAudiobook, confirmTorrent);
+        await requestWithTorrent(fullAudiobook, confirmTorrent, { explicit });
       }
       onSuccess?.(outcome);
       setConfirmTorrent(null);
@@ -319,6 +347,7 @@ export function InteractiveTorrentSearchModal({
       console.error('Failed to download:', err);
       setConfirmTorrent(null);
     } finally {
+      if (confirmRunRef.current === run) confirmRunRef.current = null;
       setIsCustomConfirming(false);
     }
   };
@@ -424,8 +453,13 @@ export function InteractiveTorrentSearchModal({
               </div>
             )}
 
+            {/* Indexer search failures: above the results or the empty state; in its place when every search failed */}
+            {!isSearching && searchFailures && (
+              <SearchFailureNotice failures={searchFailures} onRetry={results.length === 0 && allSearchesFailed ? performSearch : undefined} />
+            )}
+
             {/* Empty State */}
-            {!isSearching && results.length === 0 && !error && (
+            {!isSearching && results.length === 0 && !error && !allSearchesFailed && (
               <div className="flex flex-col items-center justify-center py-14">
                 <div className="w-14 h-14 rounded-2xl bg-gray-100 dark:bg-gray-800 flex items-center justify-center mb-3">
                   <svg className="w-7 h-7 text-gray-300 dark:text-gray-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">

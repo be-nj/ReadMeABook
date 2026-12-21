@@ -13,8 +13,10 @@ import { AudibleAudiobook } from '@/lib/integrations/audible.service';
 import { scrapeSeriesPage } from '@/lib/integrations/audible-series';
 import { createRequestForUser } from '@/lib/services/request-creator.service';
 import { getSiblingAsins } from '@/lib/services/works.service';
-import { booksForWatch, dedupeAndPersist, delay, scanAuthorLegs } from '@/lib/services/watched-lists-releases';
+import { booksForWatch, delay, healDedupeAndPersist, scanAuthorLegs } from '@/lib/services/watched-lists-releases';
+import { editionsByCard, isCardOwned, withEditionAsins, type CardEditions } from '@/lib/utils/collapsed-card-editions';
 import { RMABLogger } from '@/lib/utils/logger';
+import { SYNC_USER_SELECT, withoutDeletedUsers } from '@/lib/utils/deleted-user-skip';
 
 const logger = RMABLogger.create('WatchedLists');
 
@@ -97,10 +99,12 @@ async function processAllWatchedSeries(
   const whereClause: any = {};
   if (options.userId) whereClause.userId = options.userId;
   if (options.seriesAsin) whereClause.seriesAsin = options.seriesAsin;
-  const watchedSeries = await prisma.watchedSeries.findMany({
-    where: whereClause,
-    include: { user: { select: { id: true, plexUsername: true } } },
-  });
+  // A deleted user's watches get no scrape, request or write (#504)
+  const watchedSeries = withoutDeletedUsers(
+    await prisma.watchedSeries.findMany({ where: whereClause, include: { user: { select: SYNC_USER_SELECT } } }),
+    'watched series',
+    log
+  );
 
   if (watchedSeries.length === 0) {
     log.info('No watched series to process');
@@ -141,20 +145,32 @@ async function processSeriesForUsers(
   const title = subscriptions[0].seriesTitle;
   log.info(`Scraping watched series: "${title}" (${seriesAsin})`);
 
-  // Scrape all pages of the series (up to MAX_BOOKS_PER_SERIES)
+  // Scrape all pages of the series (up to MAX_BOOKS_PER_SERIES rows as listed, before the
+  // language filter hides any: a fully hidden page is not the end of the series)
   const allBooks: AudibleAudiobook[] = [];
+  let rowsSeen = 0;
   let page = 1;
   let hasMore = true;
 
-  while (hasMore && allBooks.length < MAX_BOOKS_PER_SERIES) {
+  while (hasMore && rowsSeen < MAX_BOOKS_PER_SERIES) {
     const result = await scrapeSeriesPage(seriesAsin, page);
-    if (!result || result.books.length === 0) break;
+    const rows = result ? (result.rawCount ?? result.books.length) : 0;
+    if (!result || rows === 0) break;
 
     allBooks.push(...result.books);
+    rowsSeen += rows;
     hasMore = result.hasMore;
     page++;
 
     if (hasMore) await delay(1000);
+  }
+
+  if (allBooks.length === 0 && rowsSeen > 0) {
+    // The language filter hid every book: the series was checked, nothing to request
+    log.info(`All ${rowsSeen} books in series "${title}" are in other languages (hidden by the language filter); nothing to request`);
+    await markSeriesChecked(subscriptions);
+    stats.seriesChecked++;
+    return;
   }
 
   if (allBooks.length === 0) {
@@ -164,31 +180,38 @@ async function processSeriesForUsers(
   }
 
   stats.booksFound += allBooks.length;
-  if (hasMore && allBooks.length >= MAX_BOOKS_PER_SERIES && subscriptions.some((s) => s.newReleasesSince != null)) {
+  if (hasMore && rowsSeen >= MAX_BOOKS_PER_SERIES && subscriptions.some((s) => s.newReleasesSince != null)) {
     log.warn(`Series "${title}" has more than ${MAX_BOOKS_PER_SERIES} books; only the first ${MAX_BOOKS_PER_SERIES} in series order are checked, so new-only watches may miss its newest books`);
   }
 
-  // Deduplicate (dedup groups are persisted fire-and-forget)
-  const dedupedBooks = dedupeAndPersist(allBooks).books;
+  // Heal wrongly linked volumes, then deduplicate (dedup groups are persisted fire-and-forget)
+  const deduped = await healDedupeAndPersist(allBooks, { seriesAsin });
 
   // For each user watching this series, create requests (new-only watches: released since their cutoff)
   for (const subscription of subscriptions) {
     await createRequestsForUser(
       subscription.user.id,
       subscription.user.plexUsername,
-      booksForWatch(dedupedBooks, subscription, `"${title}" for ${subscription.user.plexUsername}`, stats, log),
+      booksForWatch(deduped.books, subscription, `"${title}" for ${subscription.user.plexUsername}`, stats, log),
+      editionsByCard(deduped.groups),
       log,
       stats
     );
 
-    // Update lastCheckedAt
+    await markSeriesChecked([subscription]);
+  }
+
+  stats.seriesChecked++;
+}
+
+/** Update lastCheckedAt on each watch */
+async function markSeriesChecked(subscriptions: Array<{ id: string }>): Promise<void> {
+  for (const subscription of subscriptions) {
     await prisma.watchedSeries.update({
       where: { id: subscription.id },
       data: { lastCheckedAt: new Date() },
     }).catch(() => {});
   }
-
-  stats.seriesChecked++;
 }
 
 // ---------------------------------------------------------------------------
@@ -203,10 +226,12 @@ async function processAllWatchedAuthors(
   const whereClause: any = {};
   if (options.userId) whereClause.userId = options.userId;
   if (options.authorAsin) whereClause.authorAsin = options.authorAsin;
-  const watchedAuthors = await prisma.watchedAuthor.findMany({
-    where: whereClause,
-    include: { user: { select: { id: true, plexUsername: true } } },
-  });
+  // A deleted user's watches get no scrape, request or write (#504)
+  const watchedAuthors = withoutDeletedUsers(
+    await prisma.watchedAuthor.findMany({ where: whereClause, include: { user: { select: SYNC_USER_SELECT } } }),
+    'watched authors',
+    log
+  );
 
   if (watchedAuthors.length === 0) {
     log.info('No watched authors to process');
@@ -264,6 +289,7 @@ async function processAuthorForUsers(
       subscription.user.id,
       subscription.user.plexUsername,
       booksForWatch(scan.booksFor(subscription), subscription, `"${authorName}" for ${subscription.user.plexUsername}`, stats, log),
+      editionsByCard(scan.groupsFor(subscription)),
       log,
       stats
     );
@@ -286,6 +312,7 @@ async function createRequestsForUser(
   userId: string,
   username: string,
   books: AudibleAudiobook[],
+  editions: CardEditions,
   log: ReturnType<typeof RMABLogger.forJob> | ReturnType<typeof RMABLogger.create>,
   stats: WatchedListsSyncStats
 ): Promise<void> {
@@ -293,12 +320,12 @@ async function createRequestsForUser(
   const booksWithAsin = books.filter(b => b.asin);
   if (booksWithAsin.length === 0) return;
 
-  // Batch check: which ASINs are already in library (direct + sibling expansion)
-  const ownedAsins = await getOwnedAsins(booksWithAsin.map(b => b.asin));
+  // Batch check: which ASINs are already in library (direct + sibling expansion), editions merged into a card included
+  const ownedAsins = await getOwnedAsins(withEditionAsins(booksWithAsin.map(b => b.asin), editions));
 
   for (const book of booksWithAsin) {
-    // Skip if user already owns this (direct or via sibling ASIN)
-    if (ownedAsins.has(book.asin)) {
+    // Skip if user already owns this (direct, via sibling ASIN, or via an edition merged into the card)
+    if (isCardOwned(book.asin, ownedAsins, editions)) {
       stats.skippedOwned++;
       continue;
     }

@@ -19,3 +19,29 @@ export async function getMediaDir(): Promise<string> {
   });
   return config?.value || process.env.MEDIA_DIR || DEFAULT_MEDIA_DIR;
 }
+
+/** The distinct media folders in an `audiobookshelf.shelves` value; throws when it is not a JSON list. */
+export function parseShelfMediaDirs(raw: string | null | undefined): string[] {
+  if (!raw) return [];
+  const shelves: unknown = JSON.parse(raw);
+  if (!Array.isArray(shelves)) throw new Error('audiobookshelf.shelves is not a list');
+  const dirs = shelves
+    .map((shelf) => (shelf as { mediaPath?: unknown } | null)?.mediaPath)
+    .filter((dir): dir is string => typeof dir === 'string' && dir.trim() !== '');
+  return [...new Set(dirs)];
+}
+
+/**
+ * Media folders of the configured shelves (multi-library routing): books are imported there
+ * instead of into media_dir. Empty without shelves, or when the setting can't be read as a list.
+ */
+export async function getShelfMediaDirs(): Promise<string[]> {
+  const config = await prisma.configuration.findUnique({
+    where: { key: 'audiobookshelf.shelves' },
+  });
+  try {
+    return parseShelfMediaDirs(config?.value);
+  } catch {
+    return [];
+  }
+}

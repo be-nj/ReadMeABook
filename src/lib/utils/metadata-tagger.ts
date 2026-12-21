@@ -9,6 +9,7 @@ import path from 'path';
 import fs from 'fs/promises';
 import { METADATA_TAG_FORMATS, MP4_CONTAINER_FORMATS } from '../constants/audio-formats';
 import { addFreeformTags, type FreeformTag, type FreeformTagResult } from './mp4-freeform-tags';
+import { movieTimescaleArgs } from './mp4-movie-timescale';
 import { TAG_TEMP_SUFFIX } from './path-component';
 import {
   bookDetailValues,
@@ -109,7 +110,8 @@ export async function addMp4FreeformTags(
 export async function tagAudioFileMetadata(
   filePath: string,
   metadata: MetadataTaggingOptions,
-  position?: DiscTrackTags
+  position?: DiscTrackTags,
+  outputPath: string = `${filePath}${TAG_TEMP_SUFFIX}`
 ): Promise<TaggingResult> {
   try {
     // Check if file exists (its size scales the ffmpeg timeout)
@@ -142,8 +144,8 @@ export async function tagAudioFileMetadata(
       .join(GENRE_SEPARATOR);
     const { publisher, subtitle, language } = bookDetailValues(metadata);
 
-    // Create temporary file path
-    const tempFile = `${filePath}${TAG_TEMP_SUFFIX}`;
+    // The tagged copy (the organizer passes a name of the run's own)
+    const tempFile = outputPath;
 
     // Build ffmpeg argv. Each element is passed as-is to the OS exec syscall;
     // no shell tokenization, no embedded quoting.
@@ -197,8 +199,8 @@ export async function tagAudioFileMetadata(
         '-metadata', 'gapless_playback=1'
       );
 
-      // moov first (faststart), also when the freeform post-step later refuses the file
-      args.push('-movflags', '+faststart');
+      // Chapter-safe movie timescale (#511), then moov first (faststart), also when the freeform post-step later refuses the file
+      args.push(...(await movieTimescaleArgs()), '-movflags', '+faststart');
 
       // Explicitly specify output format (fixes .tmp extension issue)
       args.push('-f', 'mp4');
@@ -366,18 +368,23 @@ export async function tagAudioFileMetadata(
 }
 
 /**
- * Tag multiple audio files with metadata (`positions`: each file's disc and track, when it has one)
+ * Tag multiple audio files with metadata, each into `outputPaths[i]`
+ * (`positions`: each file's disc and track, when it has one)
  */
 export async function tagMultipleFiles(
   filePaths: string[],
   metadata: MetadataTaggingOptions,
+  outputPaths: string[],
   positions?: Array<DiscTrackTags | undefined>
 ): Promise<TaggingResult[]> {
+  // One output per file: a missing one would fall back to the shared `${file}.tmp`
+  if (outputPaths.length !== filePaths.length) {
+    throw new Error(`tagMultipleFiles: ${outputPaths.length} output path(s) for ${filePaths.length} file(s)`);
+  }
   const results: TaggingResult[] = [];
 
   for (const [i, filePath] of filePaths.entries()) {
-    const position = positions?.[i];
-    results.push(await (position ? tagAudioFileMetadata(filePath, metadata, position) : tagAudioFileMetadata(filePath, metadata)));
+    results.push(await tagAudioFileMetadata(filePath, metadata, positions?.[i], outputPaths[i]));
   }
 
   return results;

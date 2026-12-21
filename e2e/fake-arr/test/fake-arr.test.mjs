@@ -12,6 +12,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { startFakeArr } from '../src/server.js';
 import { loadConfig } from '../src/state.js';
 import { generate } from '../../fixtures/generate.mjs';
+import net from 'node:net';
+import tls from 'node:tls';
+import { parseSni } from '../src/sinkhole.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const E2E = path.resolve(HERE, '../..');
@@ -85,7 +88,7 @@ before(async () => {
     MEDIA_DIR: posix(path.join(tmp, 'media')),
     PUBLIC_HOST: '127.0.0.1',
     TRACKER_HOST: 'localhost',
-    PROWLARR_PORT: '0', TRACKER_PORT: '0', QBIT_PORT: '0', SAB_PORT: '0', PLEX_PORT: '0', METADATA_PORT: '0', CONTROL_PORT: '0',
+    PROWLARR_PORT: '0', NEWZNAB_PORT: '0', TRACKER_PORT: '0', QBIT_PORT: '0', SAB_PORT: '0', PLEX_PORT: '0', METADATA_PORT: '0', CONTROL_PORT: '0', SINKHOLE_PORT: '0',
     SCENARIO: 'smoke',
     CONTROL_TOKEN: TOKEN,
   });
@@ -122,6 +125,18 @@ test('prowlarr: key required; results are Prowlarr-shaped with apikey/link/file 
   assert.equal(u.searchParams.get('file'), 'Fixture Book One');
   assert.equal(good.protocol, 'torrent');
   assert.equal(good.categories[0].id, 3030);
+});
+
+test('prowlarr: search.queryStatuses answers a matching query with its status, others normally (#522)', async () => {
+  await loadDef({
+    name: 'query-status-522',
+    book: 'phm',
+    search: { queryStatuses: [{ contains: 'test author', status: 400 }] },
+    releases: [{ id: 'good', title: '{{author}} - {{title}} [M4B]', fixture: 'phm-m4b' }],
+  });
+  const url = (q) => `${base('prowlarr')}/api/v1/search?query=${encodeURIComponent(q)}&type=search`;
+  assert.equal((await fetch(url('Fixture Book One Test Author'), { headers: { 'X-Api-Key': KEY } })).status, 400);
+  assert.equal((await search('Fixture Book One')).length, 1);
 });
 
 test('prowlarr: RSS feed is torznab XML with links', async () => {
@@ -480,4 +495,159 @@ test('qbit: a duplicate add answers Fails.; qbit-seed puts a finished, 2-day-old
   assert.deepEqual(recs.find((r) => r.path.endsWith('/torrents/delete'))?.body, { hashes: nRel.infoHash, deleteFiles: true });
   const after = await fetch(`${base('qbit')}/api/v2/torrents/info?hashes=${seedRes.torrent.hash}`, { headers: h }).then((r) => r.json());
   assert.equal(after[0].added_on, seedRes.torrent.addedOn, 'the duplicate add did not touch the existing torrent');
+});
+
+test('qbit-fault fails the next torrents/delete calls without deleting; torrents/info is never faulted (#228)', async () => {
+  await loadDef({ name: 'unit-fault', book: 'phm', releases: [{ id: 'f', title: '{{title}} fault', fixture: 'phm-mp3' }] });
+  const seeded = await fetch(`${base('control')}/__control/qbit-seed`, {
+    method: 'POST',
+    headers: { 'x-control-token': TOKEN, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ release: 'f' }),
+  }).then((r) => r.json());
+  const hash = seeded.torrent.hash;
+  const arm = (body) =>
+    fetch(`${base('control')}/__control/qbit-fault`, {
+      method: 'POST',
+      headers: { 'x-control-token': TOKEN, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  assert.equal((await arm({ path: 'torrents/info' })).status, 400, 'torrents/info cannot be faulted');
+  const armed = await (await arm({ path: '/api/v2/torrents/delete', status: 500, count: 1 })).json();
+  assert.deepEqual(armed.fault, { path: '/torrents/delete', status: 500, remaining: 1 });
+
+  const cookie = await qbitLogin();
+  const h = { Cookie: cookie };
+  const form = (o) => ({ method: 'POST', headers: { ...h, 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(o) });
+  const info = () => fetch(`${base('qbit')}/api/v2/torrents/info?hashes=${hash}`, { headers: h }).then((r) => r.json());
+  const since = (await control('/requests')).at(-1).seq;
+
+  assert.equal((await fetch(`${base('qbit')}/api/v2/torrents/delete`, form({ hashes: hash, deleteFiles: 'true' }))).status, 500);
+  assert.equal((await info()).length, 1, 'the faulted delete removed nothing');
+  assert.ok(fs.existsSync(path.join(seeded.torrent.contentPath, '01 - Chapter 1.mp3')), 'files stay on disk');
+
+  assert.equal((await fetch(`${base('qbit')}/api/v2/torrents/delete`, form({ hashes: hash, deleteFiles: 'true' }))).status, 200);
+  assert.equal((await info()).length, 0, 'the fault is spent after `count` calls');
+  const deletes = (await control(`/requests?since=${since}`)).filter((r) => r.service === 'qbit' && r.path.endsWith('/torrents/delete'));
+  assert.deepEqual(deletes.map((r) => r.fault ?? null), [500, null]);
+});
+
+test('categories (#46): seeded categories, SABnzbd lower-case names, autoTMM=false + savepath wins; reset removes seeded ones', async () => {
+  await loadDef({ name: 'unit-cat46', book: 'phm', indexers: [{ id: 1, name: 'T', protocol: 'torrent' }, { id: 2, name: 'U', protocol: 'usenet' }], releases: [
+    { id: 'q', title: '{{title}} [MP3]', fixture: 'phm-mp3', download: { completeMs: 300 } },
+    { id: 'n', protocol: 'usenet', indexerId: 2, title: '{{title}} nzb', fixture: 'phm-m4b', download: { completeMs: 300 } },
+  ] });
+  assert.equal((await control('/categories', { client: 'qbit', name: 'Books', path: '/other' })).ok, true);
+  assert.equal((await control('/categories', { client: 'sab', name: 'Books', path: 'other-app' })).category.name, 'books');
+  assert.equal((await control('/categories', { client: 'nzbget', name: 'x' })).ok, false);
+
+  const api = (q) => fetch(`${base('sab')}/api?${new URLSearchParams({ output: 'json', apikey: 'sabkey', ...q })}`).then((r) => r.json());
+  await api({ mode: 'set_config', section: 'categories', keyword: 'AudioBooks-E2E', dir: '' });
+  const names = (await api({ mode: 'get_config' })).config.categories.map((c) => c.name);
+  assert.ok(names.includes('books') && names.includes('audiobooks-e2e') && !names.some((n) => /[A-Z]/.test(n)), names.join(','));
+  const rels = await search('Fixture');
+  const nzb = Buffer.from(await (await fetch(rels.find((r) => r.protocol === 'usenet').downloadUrl)).arrayBuffer());
+  const fd = new FormData();
+  fd.append('nzbfile', new Blob([nzb], { type: 'application/x-nzb' }), 'x.nzb');
+  for (const [k, v] of Object.entries({ mode: 'addfile', cat: 'BOOKS', output: 'json', apikey: 'sabkey' })) fd.append(k, v);
+  const id = (await fetch(`${base('sab')}/api`, { method: 'POST', body: fd }).then((r) => r.json())).nzo_ids[0];
+  const slot = await waitFor(async () => (await api({ mode: 'history' })).history.slots.find((s) => s.nzo_id === id));
+  assert.equal(slot.category, 'books');
+  assert.equal(slot.storage, `${cfg.downloadsDir}/other-app/Fixture Book One`);
+
+  const h = { Cookie: await qbitLogin() };
+  const torrent = Buffer.from(await (await fetch(rels.find((r) => r.protocol === 'torrent').downloadUrl)).arrayBuffer());
+  const tfd = new FormData();
+  tfd.append('torrents', new Blob([torrent], { type: 'application/x-bittorrent' }), 'x.torrent');
+  for (const [k, v] of Object.entries({ category: 'Books', autoTMM: 'false', savepath: cfg.downloadsDir })) tfd.append(k, v);
+  assert.equal(await fetch(`${base('qbit')}/api/v2/torrents/add`, { method: 'POST', headers: h, body: tfd }).then((r) => r.text()), 'Ok.');
+  const [t] = await fetch(`${base('qbit')}/api/v2/torrents/info?category=Books`, { headers: h }).then((r) => r.json());
+  assert.equal(t.save_path, cfg.downloadsDir, 'the save path, not the category path /other');
+  const add = (await control('/requests')).filter((r) => r.service === 'qbit' && r.path.endsWith('/torrents/add')).at(-1);
+  assert.deepEqual(add.body, { category: 'Books', autoTMM: 'false', savepath: cfg.downloadsDir });
+
+  await control('/reset', {});
+  const st = await control('/state');
+  assert.equal(st.qbitCategories.Books, undefined);
+  assert.equal(st.sabCategories.books, undefined);
+});
+
+test('#290: unlisted releases stay out of search and RSS; release-torrent hands out the magnet and bytes; uploads are recorded', async () => {
+  await loadDef({ name: 'unit-290', book: 'phm', releases: [
+    { id: 'listed', title: '{{title}} listed', fixture: 'phm-mp3' },
+    { id: 'file', title: '{{title}} file', fixture: 'phm-mp3', unlisted: true, download: { completeMs: 300 } },
+    { id: 'mag', title: '{{title}} magnet', fixture: 'phm-mp3', unlisted: true, link: 'magnet' },
+  ] });
+  assert.deepEqual((await search('Fixture')).map((r) => r.title), ['Fixture Book One listed']);
+  const rss = await fetch(`${base('prowlarr')}/1/api?apikey=${KEY}&t=search`).then((r) => r.text());
+  assert.ok(rss.includes('Fixture Book One listed') && !rss.includes('Fixture Book One file') && !rss.includes('Fixture Book One magnet'));
+
+  const file = await control('/release-torrent?id=file');
+  const bytes = Buffer.from(file.torrentFile, 'base64');
+  assert.equal((await parseTorrent(bytes)).infoHash, file.infoHash);
+  assert.match(file.magnet, new RegExp(`^magnet:\\?xt=urn:btih:${file.infoHash}&`));
+  const mag = await control('/release-torrent?id=mag');
+  assert.equal(mag.torrentFile, null);
+  assert.equal(mag.sha256, null);
+  assert.match(mag.magnet, /^magnet:\?xt=urn:btih:[0-9a-f]{40}&/);
+  assert.equal((await control('/release-torrent?id=nope')).ok, false);
+
+  const cookie = await qbitLogin();
+  const fd = new FormData();
+  fd.append('torrents', new Blob([bytes], { type: 'application/x-bittorrent' }), `${file.infoHash}.torrent`);
+  assert.equal(await fetch(`${base('qbit')}/api/v2/torrents/add`, { method: 'POST', headers: { Cookie: cookie }, body: fd }).then((r) => r.text()), 'Ok.');
+  const add = (await control('/requests')).filter((r) => r.service === 'qbit' && r.path.endsWith('/torrents/add')).at(-1);
+  assert.deepEqual(add.files, [{ filename: `${file.infoHash}.torrent`, bytes: bytes.length, sha256: file.sha256 }]);
+  assert.deepEqual(add.added, [{ hash: file.infoHash, releaseId: 'file' }]);
+});
+
+test('categories (#46): a SABnzbd dir ending in "*" has no job folder; a category can be removed', async () => {
+  await loadDef({ name: 'unit-cat46-flat', book: 'phm', indexers: [{ id: 2, name: 'U', protocol: 'usenet' }], releases: [
+    { id: 'n', protocol: 'usenet', indexerId: 2, title: '{{title}} nzb', fixture: 'phm-m4b', download: { completeMs: 300 } },
+  ] });
+  await control('/categories', { client: 'sab', name: 'Flat', path: 'flat-app*' });
+  const api = (q) => fetch(`${base('sab')}/api?${new URLSearchParams({ output: 'json', apikey: 'sabkey', ...q })}`).then((r) => r.json());
+  const rels = await search('Fixture');
+  const nzb = Buffer.from(await (await fetch(rels.find((r) => r.protocol === 'usenet').downloadUrl)).arrayBuffer());
+  const fd = new FormData();
+  fd.append('nzbfile', new Blob([nzb], { type: 'application/x-nzb' }), 'x.nzb');
+  for (const [k, v] of Object.entries({ mode: 'addfile', cat: 'flat', output: 'json', apikey: 'sabkey' })) fd.append(k, v);
+  const id = (await fetch(`${base('sab')}/api`, { method: 'POST', body: fd }).then((r) => r.json())).nzo_ids[0];
+  const slot = await waitFor(async () => (await api({ mode: 'history' })).history.slots.find((s) => s.nzo_id === id));
+  assert.equal(slot.storage, `${cfg.downloadsDir}/flat-app`);
+  assert.ok(fs.readdirSync(`${cfg.downloadsDir}/flat-app`).some((n) => n.endsWith('.m4b')), 'files straight in the category folder');
+  assert.equal((await api({ mode: 'get_config' })).config.categories.find((c) => c.name === 'flat').dir, 'flat-app*');
+
+  assert.equal((await control('/categories', { client: 'sab', name: 'FLAT', remove: true })).removed, true);
+  assert.equal((await control('/categories', { client: 'qbit', name: 'missing', remove: true })).removed, false);
+  assert.equal((await control('/state')).sabCategories.flat, undefined);
+});
+
+test('sinkhole (#231): records the TLS SNI of each :443 connection and closes it (no TLS answer)', async () => {
+  const before = (await control('/requests?service=sinkhole')).length;
+  // A real TLS client (as discord.js would open) sends the ClientHello with SNI; the sinkhole closes it
+  const tlsError = await new Promise((resolve) => {
+    const socket = tls.connect({ host: '127.0.0.1', port: cfg.ports.sinkhole, servername: 'gateway.discord.gg', rejectUnauthorized: false });
+    socket.on('error', resolve);
+    socket.on('secureConnect', () => resolve(new Error('handshake should not complete')));
+  });
+  assert.ok(tlsError instanceof Error);
+  assert.notEqual(tlsError.message, 'handshake should not complete');
+  // A plain TCP connection that sends nothing is still counted (host '')
+  await new Promise((resolve) => {
+    const socket = net.connect(cfg.ports.sinkhole, '127.0.0.1', () => socket.end());
+    socket.on('close', resolve);
+    socket.on('error', resolve);
+  });
+  const records = await waitFor(async () => {
+    const all = await control('/requests?service=sinkhole');
+    return all.length >= before + 2 ? all.slice(before) : null;
+  });
+  assert.deepEqual(records.map((r) => r.host).sort(), ['', 'gateway.discord.gg']);
+  assert.ok(records.every((r) => r.service === 'sinkhole' && r.method === 'TLS' && r.listener === cfg.ports.sinkhole));
+});
+
+test('sinkhole: parseSni reads the server_name extension and survives garbage', () => {
+  assert.equal(parseSni(Buffer.from('GET / HTTP/1.1', 'ascii')), '');
+  assert.equal(parseSni(Buffer.alloc(0)), '');
+  assert.equal(parseSni(Buffer.from([0x16, 0x03, 0x01, 0x00, 0x05, 0x01, 0x00])), '');
 });

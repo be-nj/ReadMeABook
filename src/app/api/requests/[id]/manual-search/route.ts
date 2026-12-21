@@ -8,6 +8,9 @@ import { requireAuth, AuthenticatedRequest } from '@/lib/middleware/auth';
 import { prisma } from '@/lib/db';
 import { getJobQueueService } from '@/lib/services/job-queue.service';
 import { RMABLogger } from '@/lib/utils/logger';
+import { hidePlacementRecord } from '@/lib/services/request-detail-query';
+import { SEARCHABLE_STATUSES } from '@/lib/constants/request-statuses';
+import { refuseAccessRequest } from '@/lib/services/access-request-guard';
 
 const logger = RMABLogger.create('API.ManualSearch');
 
@@ -53,9 +56,12 @@ export async function POST(
         );
       }
 
+      // An access request (#624) is never searched, downloaded or imported, in any status, for any role
+      const accessRefusal = await refuseAccessRequest(id);
+      if (accessRefusal) return accessRefusal;
+
       // Only allow manual search for pending, failed, awaiting_search, awaiting_release statuses
-      const searchableStatuses = ['pending', 'failed', 'awaiting_search', 'awaiting_release'];
-      if (!searchableStatuses.includes(requestRecord.status)) {
+      if (!(SEARCHABLE_STATUSES as readonly string[]).includes(requestRecord.status)) {
         return NextResponse.json(
           {
             error: 'ValidationError',
@@ -97,7 +103,7 @@ export async function POST(
 
       return NextResponse.json({
         success: true,
-        request: updated,
+        request: hidePlacementRecord(updated),
         message: 'Manual search initiated',
       });
     } catch (error) {

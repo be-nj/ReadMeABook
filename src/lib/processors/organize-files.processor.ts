@@ -8,7 +8,6 @@ import path from 'path';
 import { prisma } from '../db';
 import { getFileOrganizer } from '../utils/file-organizer';
 import { RMABLogger } from '../utils/logger';
-import { getLibraryService } from '../services/library';
 import { getConfigService } from '../services/config.service';
 import { getDownloadClientManager } from '../services/download-client-manager.service';
 import { CLIENT_PROTOCOL_MAP, DownloadClientType } from '../interfaces/download-client.interface';
@@ -28,17 +27,44 @@ import {
 import { getAudibleService } from '../integrations/audible.service';
 import { addAutoBlock } from '../services/blocklist.service';
 import { updateRequestUnlessStopped } from '../utils/request-stop-guard';
+import { COMPLETED_STATUSES } from '../constants/request-statuses';
+import { createMergeProgressReporter } from '../utils/merge-progress';
 import { createAudibleDetailsLoader, readMetadataTaggingEnabled, resolveTagDetails } from './organize-tag-details';
+import { readImportLibrarySettings, recordLinkOutcome, refuseLinkedImport } from './organize-library-placement';
 import { applyPostImportCategory } from './post-import-category';
+import { triggerScanAfterImport } from './post-import-scan';
 import { preferredEbookFile } from '../utils/import-inventory';
 import { findEbookOnDisk } from '../utils/ebook-on-disk';
+import { recordEbookPlacement } from '../utils/ebook-placement';
+import { relinkParentlessEbookRequest } from '../services/request-delete-children';
+import { refreshDiscordRequestCards } from '../services/discord/discord-runtime';
+
+/** What the import queue knows about this run of the job (#679) */
+export interface ImportRun {
+  /** An earlier run of this same job claimed the request and did not finish: claim again whatever its status became */
+  claimedBefore?: boolean;
+  /** Record in the job's own data that it has claimed its request (kept across a kill, a stall rerun and a Bull retry) */
+  markClaimed?: () => Promise<void>;
+  /** Clear that record once the request is delivered: a later run of the job keeps the completed-status test */
+  markDelivered?: () => Promise<void>;
+}
+
+/** Clear the job's claim record after delivery; a failed write only warns, the import is done */
+async function recordDelivered(run: ImportRun, requestId: string, jobId: string | undefined, logger: RMABLogger): Promise<void> {
+  if (!run.markDelivered) return;
+  try {
+    await run.markDelivered();
+  } catch (markError) {
+    logger.warn(`Could not record in job ${jobId} that request ${requestId} is delivered (${markError instanceof Error ? markError.message : String(markError)}); a rerun of this job would import it again`);
+  }
+}
 
 /**
  * Process organize files job
  * Moves completed downloads to media library in proper directory structure
  * Handles both audiobook and ebook request types with appropriate branching
  */
-export async function processOrganizeFiles(payload: OrganizeFilesPayload): Promise<any> {
+export async function processOrganizeFiles(payload: OrganizeFilesPayload, run: ImportRun = {}): Promise<any> {
   const { requestId, audiobookId, downloadPath, jobId, cleanupSource, selectedFiles, downloadHistoryId } = payload;
 
   const logger = RMABLogger.forJob(jobId, 'OrganizeFiles');
@@ -69,10 +95,35 @@ export async function processOrganizeFiles(payload: OrganizeFilesPayload): Promi
 
     // Continue with audiobook organization flow
     // Update request status to processing (download is complete, now organizing),
-    // unless the user cancelled or deleted it while this job waited in the queue
-    if (!(await updateRequestUnlessStopped(requestId, { status: 'processing', progress: 100 }))) {
+    // unless the user cancelled or deleted it while this job waited in the queue, or
+    // another import already delivered it (a second job for the same request, #629). A job that
+    // claimed the request on an earlier run that did not finish imports whatever the status became (#679)
+    const claimStatus = run.claimedBefore ? undefined : { notIn: COMPLETED_STATUSES };
+    if (!(await updateRequestUnlessStopped(requestId, { status: 'processing', progress: 100 }, claimStatus))) {
+      // Only picks which "not imported" message to give: a failed read must not reach the catch below, which would mark the request failed
+      let current: { status: string; deletedAt: Date | null } | null;
+      try {
+        current = await prisma.request.findUnique({ where: { id: requestId }, select: { status: true, deletedAt: true } });
+      } catch (readError) {
+        logger.warn(`Request ${requestId} was not claimed and its status could not be read (${readError instanceof Error ? readError.message : String(readError)}), not importing`);
+        return { success: true, message: 'Request cancelled or deleted, not imported', requestId };
+      }
+      if (current && !current.deletedAt && (COMPLETED_STATUSES as readonly string[]).includes(current.status)) {
+        logger.info(`Request ${requestId} is already imported (${current.status}), not importing again; post-import steps not repeated`);
+        return { success: true, message: 'Request already imported, not imported again', requestId };
+      }
       logger.info(`Request ${requestId} is cancelled or deleted, not importing`);
       return { success: true, message: 'Request cancelled or deleted, not imported', requestId };
+    }
+    if (run.claimedBefore) {
+      logger.info(`Request ${requestId} was claimed by an earlier run of this import that did not finish; importing again`);
+    } else if (run.markClaimed) {
+      // Before any file is touched: a run cut short after this point is this import's own, not a second import
+      try {
+        await run.markClaimed();
+      } catch (markError) {
+        logger.warn(`Could not record in job ${jobId} that it claimed request ${requestId} (${markError instanceof Error ? markError.message : String(markError)}); if this run is cut short, its rerun will not import a request that has since become downloaded or available`);
+      }
     }
 
     // Get audiobook details
@@ -192,10 +243,12 @@ export async function processOrganizeFiles(payload: OrganizeFilesPayload): Promi
     logger.info(`Final metadata for path organization: year=${year || 'null'}, narrator=${narrator || 'null'}, series=${series || 'null'}, seriesPart=${seriesPart || 'null'}`);
 
     // One read of the tagging switch: the tag details lookup and the organizer both use it
-    const metadataTaggingEnabled = await readMetadataTaggingEnabled(logger);
+    // Placement and metadata (Audiobookshelf: copy or hard link; tags, metadata.opf or none)
+    const library = await readImportLibrarySettings(await readMetadataTaggingEnabled(logger), logger);
+    const metadataTaggingEnabled = library.tagging;
     // Started now, awaited just before organize(): the setup below does not wait on Audible.
     // The no-op handler keeps a rejection from going unhandled if that setup throws first.
-    const tagDetailsPending = resolveTagDetails(audiobook.description, loadAudibleDetails, metadataTaggingEnabled, logger);
+    const tagDetailsPending = resolveTagDetails(audiobook.description, loadAudibleDetails, metadataTaggingEnabled || library.opf, logger);
     tagDetailsPending.catch(() => undefined);
 
     // Get file organizer, filing into this audiobook's routed shelf path when set
@@ -225,7 +278,10 @@ export async function processOrganizeFiles(payload: OrganizeFilesPayload): Promi
 
     const tagDetails = await tagDetailsPending;
 
-    // Organize files (pass template, logger, and rename config to file organizer)
+    // Organize files (pass template, logger, and rename config to file organizer). The merge's
+    // progress is saved on the request; settle() waits for the final 100 before anything follows
+    // (a failed 100 is issued once more; if that fails too, the percent shows until the request leaves processing)
+    const mergeProgress = createMergeProgressReporter(requestId, logger);
     const result = await organizer.organize(
       downloadPath,
       {
@@ -243,14 +299,27 @@ export async function processOrganizeFiles(payload: OrganizeFilesPayload): Promi
       jobId ? { jobId, context: 'FileOrganizer' } : undefined,
       renameConfig,
       selectedFiles,
-      { compareExisting, metadataTaggingEnabled, stopInPlaceDiscLayout: !downloadHistoryId && typeof cleanupSource === 'boolean' }
-    );
+      {
+        compareExisting,
+        metadataTaggingEnabled,
+        stopInPlaceDiscLayout: !downloadHistoryId && typeof cleanupSource === 'boolean',
+        onMergeProgress: (percent) => mergeProgress.report(percent),
+        filePlacement: library.placement,
+        writeOpf: library.opf,
+      }
+    ).finally(() => mergeProgress.settle());
 
+    // Hard link only refused the book: a client download waits in `warn` for Retry, a manual or bulk import fails
+    if (result.linkRefused) {
+      const manual = !downloadHistoryId && typeof cleanupSource === 'boolean';
+      return await refuseLinkedImport(requestId, { ...result, linkRefused: result.linkRefused }, manual, logger);
+    }
     if (!result.success) {
       throw new Error(`File organization failed: ${result.errors.join(', ')}`);
     }
 
     logger.info(`Successfully moved ${result.filesMovedCount} files to ${result.targetPath}`);
+    await recordLinkOutcome(result, audiobook.title, logger);
 
     const coercionConfig = await prisma.configuration.findUnique({
       where: { key: 'plex_format_coercion_enabled' },
@@ -318,6 +387,12 @@ export async function processOrganizeFiles(payload: OrganizeFilesPayload): Promi
         updatedAt: new Date(),
       },
     });
+    // Delivered: a later run of this job (a kill in the steps below, a stall replay that starts after
+    // this copy finished) is refused as "already imported" instead of importing again (#679)
+    await recordDelivered(run, requestId, jobId, logger);
+
+    // Discord cards show "Downloaded" (bot running only; background, never awaited)
+    refreshDiscordRequestCards(requestId);
 
     // Apply post-import category to torrent client if configured
     await applyPostImportCategory(requestId, logger);
@@ -339,54 +414,9 @@ export async function processOrganizeFiles(payload: OrganizeFilesPayload): Promi
     await createEbookRequestIfEnabled(requestId, audiobook, request.userId, result.targetPath, logger);
 
     // Trigger filesystem scan if enabled (Plex or Audiobookshelf)
+    await triggerScanAfterImport('audiobook', logger, audiobook.shelfLibraryId);
+
     const configService = getConfigService();
-    const backendMode = await configService.getBackendMode();
-
-    const configKey = backendMode === 'audiobookshelf'
-      ? 'audiobookshelf.trigger_scan_after_import'
-      : 'plex.trigger_scan_after_import';
-
-    const scanEnabled = await configService.get(configKey);
-
-    if (scanEnabled === 'true') {
-      try {
-        // Get library service (returns PlexLibraryService or AudiobookshelfLibraryService)
-        const libraryService = await getLibraryService();
-
-        // Get the library ID to scan. For Audiobookshelf, prefer the shelf the
-        // book was routed into (matches the media path it was imported to);
-        // fall back to the global library_id for legacy/unrouted books.
-        const libraryId = backendMode === 'audiobookshelf'
-          ? (audiobook.shelfLibraryId || await configService.get('audiobookshelf.library_id'))
-          : await configService.get('plex_audiobook_library_id');
-
-        if (!libraryId) {
-          throw new Error('Library ID not configured');
-        }
-
-        // Trigger scan (implementation is backend-specific)
-        await libraryService.triggerLibraryScan(libraryId);
-
-        logger.info(
-          `Triggered ${backendMode} filesystem scan for library ${libraryId}`
-        );
-
-      } catch (error) {
-        // Log error but don't fail the job
-        logger.error(
-          `Failed to trigger filesystem scan: ${error instanceof Error ? error.message : 'Unknown error'}`,
-          {
-            error: error instanceof Error ? error.stack : undefined,
-            backend: backendMode
-          }
-        );
-        // Continue - scheduled scans will eventually detect the book
-      }
-    } else {
-      logger.info(
-        `${backendMode} filesystem scan trigger disabled (relying on filesystem watcher)`
-      );
-    }
 
     // Cleanup downloads if configured (uses IDownloadClient.postProcess for client-specific cleanup)
     await cleanupDownloadAfterOrganize({
@@ -930,6 +960,9 @@ async function processEbookOrganization(
 
   logger.info(`Successfully moved ebook to ${result.targetPath}`);
 
+  // #497: record the ebook file this import placed (only a 'copied' file is RMAB's); never throws
+  await recordEbookPlacement(requestId, result.record, logger);
+
   // The organizer reads a temp copy when the Kindle fix ran; the original is epubFilePath
   const importedFile = fixedEpubPath ? epubFilePath : result.sourceFile;
   const ebookEvidence = await buildEbookEvidence(result, importedFile ?? undefined, downloadPath);
@@ -980,35 +1013,10 @@ async function processEbookOrganization(
     logger.error('Failed to queue notification', { error: error instanceof Error ? error.message : String(error) });
   });
 
-  // Trigger filesystem scan if enabled (same as audiobooks)
+  // Trigger filesystem scan if enabled (the ebook library on Audiobookshelf, when set)
+  await triggerScanAfterImport('ebook', logger);
+
   const configService = getConfigService();
-  const backendMode = await configService.getBackendMode();
-  const configKey = backendMode === 'audiobookshelf'
-    ? 'audiobookshelf.trigger_scan_after_import'
-    : 'plex.trigger_scan_after_import';
-  const scanEnabled = await configService.get(configKey);
-
-  logger.debug(`Ebook library scan check: backendMode=${backendMode}, configKey=${configKey}, scanEnabled=${scanEnabled}`);
-
-  if (scanEnabled === 'true') {
-    try {
-      const libraryService = await getLibraryService();
-      const libraryId = backendMode === 'audiobookshelf'
-        ? await configService.get('audiobookshelf.library_id')
-        : await configService.get('plex_audiobook_library_id');
-
-      if (libraryId) {
-        await libraryService.triggerLibraryScan(libraryId);
-        logger.info(`Triggered ${backendMode} filesystem scan for library ${libraryId}`);
-      } else {
-        logger.warn(`Library ID not configured for ${backendMode}, skipping scan`);
-      }
-    } catch (error) {
-      logger.error(`Failed to trigger filesystem scan: ${error instanceof Error ? error.message : 'Unknown error'}`);
-    }
-  } else {
-    logger.debug(`Ebook library scan disabled (scanEnabled=${scanEnabled})`);
-  }
 
   // Remove a direct HTTP download file now that it is in the library
   if (!isIndexerDownload) {
@@ -1056,7 +1064,8 @@ async function processEbookOrganization(
 /**
  * Create ebook request if ebook downloads are enabled
  * Called after audiobook organization completes. Skipped when the book folder
- * (targetPath) already holds an ebook file (#313).
+ * (targetPath) already holds an ebook file (#313), or when the book already has an
+ * active ebook request (a parentless one is first linked to this request, #526).
  *
  * Supports two ebook sources:
  * - Anna's Archive (ebook_annas_archive_enabled) - Currently implemented
@@ -1070,6 +1079,10 @@ async function createEbookRequestIfEnabled(
   logger: RMABLogger
 ): Promise<void> {
   try {
+    // An ebook request that outlived an earlier audiobook request delete (#526) becomes this
+    // request's child, whatever the ebook settings: the manual ebook routes find it by parent
+    await relinkParentlessEbookRequest(parentRequestId, audiobook.id);
+
     const configService = getConfigService();
 
     // Check if auto-grab is enabled (default: true for backward compatibility)
@@ -1097,17 +1110,18 @@ async function createEbookRequestIfEnabled(
 
     // At least one source is enabled - proceed with ebook request creation
 
-    // Check if an ebook request already exists for this parent
+    // Any active ebook request on this book counts, linked or not: one that outlived a
+    // deleted audiobook request (#526) must not get a second one beside it
     const existingEbookRequest = await prisma.request.findFirst({
       where: {
-        parentRequestId,
+        audiobookId: audiobook.id,
         type: 'ebook',
         deletedAt: null,
       },
     });
 
     if (existingEbookRequest) {
-      logger.info(`Ebook request already exists for parent ${parentRequestId}: ${existingEbookRequest.id}`);
+      logger.info(`Ebook request already exists for this book: ${existingEbookRequest.id}`);
       return;
     }
 

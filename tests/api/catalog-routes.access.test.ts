@@ -27,6 +27,8 @@ const catalog = vi.hoisted(() => ({
   enrich: vi.fn(),
 }));
 
+// The #599 heal and the series position fallback are covered in their own suites
+vi.mock('@/lib/services/works-heal', () => ({ detachVetoedAsins: async (rows: unknown[]) => rows }));
 vi.mock('@/lib/db', () => ({
   prisma: {
     user: {
@@ -61,6 +63,8 @@ vi.mock('@/lib/integrations/audible.service', () => ({
 vi.mock('@/lib/integrations/audible-series', () => ({
   scrapeSeriesPage: catalog.scrapeSeriesPage,
   searchForSeries: catalog.searchForSeries,
+  // The route calls searchSeries (filtered result plus hidden count), answered from the same lookup
+  searchSeries: async (query: string, options?: unknown) => ({ series: await catalog.searchForSeries(query, options) }),
   SeriesSearchUnavailableError: class SeriesSearchUnavailableError extends Error {},
 }));
 vi.mock('@/lib/services/works.service', () => ({

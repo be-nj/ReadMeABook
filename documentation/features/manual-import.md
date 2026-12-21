@@ -60,6 +60,9 @@ Allow admins to manually import audiobook files from the server filesystem into 
 - [ ] Validates folder exists and contains audio files
 - [ ] If no existing request: creates request (status: `processing`) + queues `organize_files` job
 - [ ] If existing request (non-active state): updates status to `processing` + queues `organize_files` job
+- [x] Which request (#232): a named `requestId` is recycled; without one, the book's newest request of this kind from **any** user (as before). The recycle is guarded on the exact status that was read: a row that changed meanwhile -> 409 `This request changed while the import was starting; try again`, nothing queued
+- [x] Queued import (#629): recycling a request whose import is still queued or running (e.g. a failed import whose Bull retry waits behind the two-at-a-time cap) -> 409 `An import for this request is already queued or running`; when that cannot be checked -> 503 `Could not check whether an import for this request is already queued; try again`. Checked before the status reset; nothing written or queued ([jobs.md](../backend/services/jobs.md#import-queue-629))
+- [x] Approval record (#232): recycling another user's `awaiting_approval`, `denied` or `cancelled` request without naming it sets `Request.approvalBypassedBy = manual_import:<status>` (status, notifications and delivery unchanged); the importing admin's own request is never recorded; a named request writes NULL (counts as approved, clears an earlier record). **An audiobook import from the UI never names a request** (`ManualImportBrowser` sends `requestId` for ebook imports only), so a UI import of a book another user asked for and was refused records that request; naming one is API-only. A recorded request is never given a requester tag ([requester-tags.md](requester-tags.md); remedy: add `req:<user>` in Audiobookshelf by hand), and neither is a request the import creates for the importing admin when there is none to recycle. See [database.md](../backend/database.md#requests)
 - [ ] Returns: `{ success: true, requestId: string }`
 - [ ] Proper error responses for: invalid path, no audio files, already processing, book not found
 
@@ -83,7 +86,8 @@ Allow admins to manually import audiobook files from the server filesystem into 
 - No non-admin access
 
 ## Technical Notes
-- Audio extensions: `.m4b`, `.m4a`, `.mp3`, `.mp4`, `.aa`, `.aax`, `.flac`, `.ogg` (from `src/lib/constants/audio-formats.ts`)
+- Audio extensions: `AUDIO_EXTENSIONS` in `src/lib/constants/audio-formats.ts`, the one list (`.m4b`, `.m4a`, `.mp3`, `.mp4`, `.aa`, `.aax`, `.flac`, `.ogg`, `.opus`, `.aac`; `.wma` never); browse, import, organizer, inventory, file hashing, bulk import and request download all read it
+- **Opus/AAC folders not listed (#622):** `.opus` and `.aac` were missing from the list, so an Opus-only folder showed no files and was refused. Fixed: both listed and imported; Opus behaves like Ogg (no merge, tagging skipped per file, Plex coercion warns)
 - Ebook extensions: `EBOOK_EXTENSIONS` in the same file, the one list (`.epub`, `.pdf`, `.mobi`, `.azw3`, `.azw`, `.fb2`, `.cbz`, `.cbr`, preference order); `ORGANIZER_EBOOK_FORMATS` and `isEbookFile` (`import-inventory.ts`) derive from it
 - Config keys: `download_dir` (database), `media_dir` (database)
 - Existing file organizer: `src/lib/utils/file-organizer.ts`

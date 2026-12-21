@@ -5,14 +5,17 @@
 
 'use client';
 
-import { useState, useEffect, useCallback, useMemo, useSyncExternalStore } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef, useSyncExternalStore } from 'react';
 import { Header } from '@/components/layout/Header';
 import { AudiobookGrid } from '@/components/audiobooks/AudiobookGrid';
 import { LoadMoreBar } from '@/components/ui/LoadMoreBar';
+import { LanguageHiddenNote } from '@/components/ui/LanguageHiddenNote';
 import { useSearch, useShelves, Audiobook } from '@/lib/hooks/useAudiobooks';
 import { ProtectedRoute } from '@/components/auth/ProtectedRoute';
 import { SectionToolbar } from '@/components/ui/SectionToolbar';
 import { usePreferences } from '@/contexts/PreferencesContext';
+import { SearchFilterPanel } from '@/components/search/SearchFilterPanel';
+import { describeSearch, hasSearchFilters, readSearchFilters, type SearchFilters } from '@/lib/utils/search-filters';
 import { AUDIBLE_REGIONS } from '@/lib/types/audible';
 
 // Persisted search scope (shelf libraryId) in localStorage, exposed as an
@@ -47,6 +50,9 @@ function subscribeStoredShelf(onChange: () => void) {
 export default function SearchPage() {
   const [query, setQuery] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
+  const [filters, setFilters] = useState<SearchFilters>({});
+  const [debouncedFilters, setDebouncedFilters] = useState<SearchFilters>({});
+  const searchBoxRef = useRef<HTMLInputElement>(null);
   // Search scope: a shelf (its Audible stores) — remembered per browser.
   const shelf = useSyncExternalStore(subscribeStoredShelf, readStoredShelf, () => '');
   const { shelves } = useShelves();
@@ -55,16 +61,21 @@ export default function SearchPage() {
   const effectiveShelf = shelves.some((s) => s.libraryId === shelf) ? shelf : '';
   const { cardSize, setCardSize, squareCovers, setSquareCovers, hideAvailable, setHideAvailable } = usePreferences();
 
-  // Debounce search query
+  // Debounce the search query and the filters together
   useEffect(() => {
     const timer = setTimeout(() => {
       setDebouncedQuery(query);
+      setDebouncedFilters(readSearchFilters((name) => filters[name]));
     }, 500);
 
     return () => clearTimeout(timer);
-  }, [query]);
+  }, [query, filters]);
 
-  const { results, totalResults, hasMore, isLoading, isLoadingMore, loadMore } = useSearch(debouncedQuery, { shelf: effectiveShelf });
+  const hasSearch = !!debouncedQuery.trim() || hasSearchFilters(debouncedFilters);
+  const filtered = hasSearchFilters(debouncedFilters);
+  const searched = describeSearch(debouncedQuery, debouncedFilters);
+
+  const { results, totalResults, hasMore, isLoading, isLoadingMore, loadMore, filterLanguage, hiddenCount } = useSearch(debouncedQuery, debouncedFilters, { shelf: effectiveShelf });
 
   // Filter out available titles when hideAvailable is enabled
   const filteredResults = useMemo(
@@ -72,8 +83,25 @@ export default function SearchPage() {
     [results, hideAvailable]
   );
 
+  // Language filter on: nothing in the language yet, but Audible has more pages (the bar, not
+  // "No results"). Read before hide-available, which empties the list for its own reason.
+  const awaitingMore = !!filterLanguage && results.length === 0 && (hasMore || isLoadingMore);
+  const languageEmpty = !!filterLanguage && hiddenCount > 0 && results.length === 0;
+  // Filter on, hide-available hid every loaded result, Audible has more: the bar, not "No results found"
+  const allLoadedAvailable = !!filterLanguage && results.length > 0 && filteredResults.length === 0 && hasMore;
+  const barEmptyText = awaitingMore
+    ? `No results in ${filterLanguage} so far`
+    : allLoadedAvailable ? 'All results so far are already available' : undefined;
+
   const handleSearch = useCallback((e: React.FormEvent) => {
     e.preventDefault();
+  }, []);
+
+  // Zero results with filters: same action as the panel's Clear filters; the button goes with the
+  // empty state, so focus moves to the search box
+  const clearFilters = useCallback(() => {
+    setFilters({});
+    searchBoxRef.current?.focus();
   }, []);
 
   // Header count text: reflects filtered counts
@@ -119,6 +147,7 @@ export default function SearchPage() {
               </svg>
             </div>
             <input
+              ref={searchBoxRef}
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
@@ -143,6 +172,7 @@ export default function SearchPage() {
               </button>
             )}
           </div>
+          <SearchFilterPanel value={filters} onChange={setFilters} />
         </form>
 
         {/* Search scope: which shelf's Audible stores to search */}
@@ -168,7 +198,7 @@ export default function SearchPage() {
         )}
 
         {/* Results */}
-        {debouncedQuery ? (
+        {hasSearch ? (
           <div className="space-y-6">
             {/* Sticky Results Header with Card Size Controls */}
             <div className="sticky top-14 sm:top-16 z-30 mb-4 sm:mb-6">
@@ -195,17 +225,36 @@ export default function SearchPage() {
               </div>
             </div>
 
+            <LanguageHiddenNote hiddenCount={hiddenCount} />
+
             {/* Results Grid */}
-            <AudiobookGrid
-              audiobooks={filteredResults}
-              isLoading={isLoading}
-              emptyMessage={`No results found for "${debouncedQuery}"`}
-              cardSize={cardSize}
-              squareCovers={squareCovers}
-            />
+            {!(awaitingMore && !isLoadingMore) && !allLoadedAvailable && (
+              <AudiobookGrid
+                audiobooks={filteredResults}
+                isLoading={isLoading || awaitingMore}
+                emptyMessage={
+                  languageEmpty
+                    ? `No results in ${filterLanguage} for ${searched}`
+                    : `No results found for ${searched}`
+                }
+                emptyAction={
+                  filtered && (
+                    <button
+                      type="button"
+                      onClick={clearFilters}
+                      className="mt-3 inline-flex items-center gap-1.5 min-h-[44px] px-4 py-2 text-sm font-medium text-blue-600 dark:text-blue-400 hover:underline"
+                    >
+                      Clear filters
+                    </button>
+                  )
+                }
+                cardSize={cardSize}
+                squareCovers={squareCovers}
+              />
+            )}
 
             {/* Load More Bar */}
-            {filteredResults.length > 0 && (
+            {(filteredResults.length > 0 || barEmptyText) && (
               <LoadMoreBar
                 loadedCount={filteredResults.length}
                 totalCount={totalResults}
@@ -213,6 +262,7 @@ export default function SearchPage() {
                 isLoading={isLoadingMore}
                 onLoadMore={loadMore}
                 itemLabel="results"
+                emptyText={barEmptyText}
               />
             )}
           </div>

@@ -44,7 +44,7 @@
 **POST /api/setup/complete**
 - Saves all config to database
 - Creates admin user account
-- Enables auto jobs (Plex scan, Audible refresh)
+- Enables auto jobs (Plex scan, Audible refresh), then registers their repeating schedules at once via `getSchedulerService().enableJob(id)` (the admin jobs page path; same repeat key, so a repeat or the next app start adds no copy). A scheduling failure only warns (`Could not schedule job "<name>"; a restart schedules it`); setup still succeeds (#583)
 - Marks setup as complete
 - Returns JWT tokens for auto-login
 
@@ -135,6 +135,11 @@ interface SetupState {
 - Feature: Added UI for selecting indexers with priorities (1-25)
 - Auto-selects all with default priority 10
 - Saves to database as JSON
+
+**4b. Newznab server on the Prowlarr step (#635)**
+- One hint under the URL helper text (`NEWZNAB_HINT`); labels stay Prowlarr
+- Fetch Indexers: `serverType: 'newznab'` shows "Newznab server detected (Usenet only)" and lists its one indexer (id 1); each added entry keeps the type it came from (`serverType`, dropped by `toSavedIndexerConfig` on `setup/complete`), so a fetch of the other type removes it in both directions, also after Next and Back (amber type-changed note); a Newznab fetch also drops entries that are not its indexer (id + name), with the plain note "Indexers from the previous server were removed; add indexers again from the list above." The detected line and notes show only for the URL and key the fetch used; a note goes once indexers are added again
+- `setup/complete` detects and stores the type server-side (no client field); no answer → 502 `{success:false, error}` ("The indexer server did not answer. Check that it is running, then try again."), shown on the Review step, which stays open for a retry (`page.tsx` reads `error`, then `message`)
 
 **5. Initial Job Execution**
 - Feature: Added FinalizeStep (step 9)

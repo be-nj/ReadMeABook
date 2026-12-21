@@ -20,6 +20,11 @@ import { getThumbnailCacheService } from '../services/thumbnail-cache.service';
 import { RMABLogger } from '../utils/logger';
 import { resetRequestsAfterLibraryRemoval } from './library-removal';
 import { createLibraryRowUnlessPresent } from './library-row-insert';
+import { matchRequestsToLibrary } from '../services/library/match-requests';
+import { followLibraryAsins } from '../services/library/follow-library-asin';
+import { cacheLibraryCover } from '../services/library/library-cover';
+import { warnPlexItemsWithoutAudibleId } from '../services/library/plex-audible-id-check';
+import type { LibraryItem } from '../services/library/ILibraryService';
 
 interface ScanLibraryDeps {
   libraryService: Awaited<ReturnType<typeof getLibraryService>>;
@@ -30,7 +35,8 @@ interface ScanLibraryDeps {
 }
 
 interface ScanLibraryResult {
-  scannedCount: number;
+  /** The items listed (request matching reads them once every library is scanned) */
+  libraryItems: LibraryItem[];
   newCount: number;
   updatedCount: number;
   skippedCount: number;
@@ -89,6 +95,7 @@ async function scanSingleLibrary(targetLibraryId: string, deps: ScanLibraryDeps)
           isbn: item.isbn,  // Store ISBN from library backend
           thumbUrl: item.coverUrl,
           plexLibraryId: targetLibraryId,
+          filePath: item.path, // ABS item folder (request link, #284); Plex: none
           addedAt: item.addedAt,
           lastScannedAt: new Date(),
         });
@@ -96,23 +103,13 @@ async function scanSingleLibrary(targetLibraryId: string, deps: ScanLibraryDeps)
         if (insert.created) {
           const newLibraryItem = insert.row;
 
-          // Cache library cover (synchronous with smart skip-if-exists logic)
-          if (item.coverUrl && item.externalId) {
-            const cachedPath = await thumbnailCacheService.cacheLibraryThumbnail(
-              item.externalId,
-              item.coverUrl,
-              coverCachingParams.backendBaseUrl,
-              coverCachingParams.authToken,
-              coverCachingParams.backendMode
-            );
-
-            // Update database with cached path if successful
-            if (cachedPath) {
-              await prisma.plexLibrary.update({
-                where: { id: newLibraryItem.id },
-                data: { cachedLibraryCoverPath: cachedPath },
-              });
-            }
+          // Cache library cover (synchronous with smart skip-if-exists logic; ABS: named by ASIN, #325a)
+          const cover = await cacheLibraryCover(thumbnailCacheService, coverCachingParams, item, null);
+          if (cover) {
+            await prisma.plexLibrary.update({
+              where: { id: newLibraryItem.id },
+              data: { cachedLibraryCoverPath: cover },
+            });
           }
 
           newCount++;
@@ -124,7 +121,6 @@ async function scanSingleLibrary(targetLibraryId: string, deps: ScanLibraryDeps)
             title: item.title,
             author: item.author,
           });
-
           continue;
         }
 
@@ -148,28 +144,19 @@ async function scanSingleLibrary(targetLibraryId: string, deps: ScanLibraryDeps)
           thumbUrl: item.coverUrl || existing.thumbUrl,
           plexLibraryId: targetLibraryId,
           plexRatingKey: item.id || existing.plexRatingKey,
+          filePath: item.path ?? existing.filePath, // ABS item folder (request link, #284); Plex: none
           lastScannedAt: new Date(),
           updatedAt: new Date(),
         },
       });
 
-      // Cache library cover (synchronous with smart skip-if-exists logic)
-      if (item.coverUrl && item.externalId) {
-        const cachedPath = await thumbnailCacheService.cacheLibraryThumbnail(
-          item.externalId,
-          item.coverUrl,
-          coverCachingParams.backendBaseUrl,
-          coverCachingParams.authToken,
-          coverCachingParams.backendMode
-        );
-
-        // Update database with cached path if successful
-        if (cachedPath) {
-          await prisma.plexLibrary.update({
-            where: { id: existing.id },
-            data: { cachedLibraryCoverPath: cachedPath },
-          });
-        }
+      // Cache library cover (skip-if-exists; ABS: a changed item ASIN fetches it again, #325a)
+      const cover = await cacheLibraryCover(thumbnailCacheService, coverCachingParams, item, existing);
+      if (cover !== undefined) {
+        await prisma.plexLibrary.update({
+          where: { id: existing.id },
+          data: { cachedLibraryCoverPath: cover },
+        });
       }
 
       updatedCount++;
@@ -180,6 +167,11 @@ async function scanSingleLibrary(targetLibraryId: string, deps: ScanLibraryDeps)
   }
 
   logger.info(`Scan complete for ${targetLibraryId}: ${libraryItems.length} items scanned, ${newCount} new, ${updatedCount} updated, ${skippedCount} skipped`);
+
+  // 4a. For Plex: say when items lack the Audible ID that request matching needs (#298)
+  if (backendMode === 'plex') {
+    warnPlexItemsWithoutAudibleId(libraryItems, logger);
+  }
 
   // 4b. For Audiobookshelf: Trigger metadata match for items without ASIN, and store the ASIN
   // from the match response now (#287), before requests are matched in step 6
@@ -194,8 +186,8 @@ async function scanSingleLibrary(targetLibraryId: string, deps: ScanLibraryDeps)
 
   // 5. Remove stale records from plex_library (items no longer in the actual library)
   // This ensures the database is a fresh snapshot of the library state.
-  // Scoped to this library via plexLibraryId so other libraries are untouched.
-  logger.info(`Checking for stale library records in ${targetLibraryId}...`);
+  // Scoped to this library via plexLibraryId, so other libraries are untouched
+  logger.info(`Checking for stale library records...`);
 
   const scannedPlexGuids = libraryItems
     .filter(item => item.externalId)
@@ -241,17 +233,10 @@ async function scanSingleLibrary(targetLibraryId: string, deps: ScanLibraryDeps)
 
         // Reset audiobook records and their requests
         for (const audiobook of linkedAudiobooks) {
-          // Clear library linkage
-          const updateData: any = {
-            status: 'requested',
-            plexGuid: null,
-            absItemId: null,
-            updatedAt: new Date(),
-          };
-
+          // Clear library linkage (and the library ASIN followed from that item, #325a)
           await prisma.audiobook.update({
             where: { id: audiobook.id },
-            data: updateData,
+            data: { status: 'requested', plexGuid: null, absItemId: null, libraryAsin: null, updatedAt: new Date() },
           });
 
           audiobooksReset++;
@@ -281,16 +266,7 @@ async function scanSingleLibrary(targetLibraryId: string, deps: ScanLibraryDeps)
     logger.warn(`Scan returned no items for ${targetLibraryId} - skipping stale record cleanup to prevent data loss`);
   }
 
-  return {
-    scannedCount: libraryItems.length,
-    newCount,
-    updatedCount,
-    skippedCount,
-    staleRemovedCount,
-    audiobooksReset,
-    requestsReset,
-    results,
-  };
+  return { libraryItems, newCount, updatedCount, skippedCount, staleRemovedCount, audiobooksReset, requestsReset, results };
 }
 
 /**
@@ -346,7 +322,7 @@ export async function processScanPlex(payload: ScanPlexPayload): Promise<any> {
     };
 
     // 3-5. Scan each library (per-library work, union into plex_library)
-    let totalScanned = 0;
+    const libraryItems: LibraryItem[] = [];
     let newCount = 0;
     let updatedCount = 0;
     let skippedCount = 0;
@@ -357,7 +333,7 @@ export async function processScanPlex(payload: ScanPlexPayload): Promise<any> {
 
     for (const targetLibraryId of libraryIds) {
       const r = await scanSingleLibrary(targetLibraryId, deps);
-      totalScanned += r.scannedCount;
+      libraryItems.push(...r.libraryItems);
       newCount += r.newCount;
       updatedCount += r.updatedCount;
       skippedCount += r.skippedCount;
@@ -418,6 +394,7 @@ export async function processScanPlex(payload: ScanPlexPayload): Promise<any> {
             status: 'requested',
             plexGuid: null,
             absItemId: null,
+            libraryAsin: null,
             updatedAt: new Date(),
           },
         });
@@ -437,107 +414,14 @@ export async function processScanPlex(payload: ScanPlexPayload): Promise<any> {
       logger.info(`No orphaned audiobooks found`);
     }
 
-    // 6. Match all non-terminal audiobook requests against library (global, once)
-    // Note: Ebook requests don't match to Plex/ABS library - they stop at 'downloaded' status
-    logger.info(`Checking for matchable requests...`);
-    const matchableRequests = await prisma.request.findMany({
-      where: {
-        type: 'audiobook', // Only match audiobook requests (ebooks don't go to 'available')
-        status: { notIn: ['available', 'cancelled', 'denied'] },
-        deletedAt: null,
-      },
-      include: {
-        audiobook: true,
-        user: {
-          select: {
-            plexUsername: true,
-          },
-        },
-      },
+    // Global: once, against the union of all libraries.
+    // 6. Match non-terminal audiobook requests (ASIN; ABS: delivered books by path/hash). Ebooks stop at 'downloaded'
+    const matching = await matchRequestsToLibrary({ backendMode, libraryId: libraryIds, listedItems: libraryItems, logger });
+    await followLibraryAsins(backendMode, logger); // ABS: delivered requests show the item's current ASIN (#325a)
 
-    });
-
-    logger.info(`Found ${matchableRequests.length} matchable requests (all non-terminal statuses)`);
-
-    let matchedCount = 0;
-    const { findPlexMatch } = await import('../utils/audiobook-matcher');
-
-    for (const request of matchableRequests) {
-      try {
-        const audiobook = request.audiobook;
-
-        // Use the centralized matcher (handles ASIN matching, title normalization, narrator matching, etc.)
-        // Works for both Plex and Audiobookshelf backends. Matches against the union of all libraries.
-        const match = await findPlexMatch({
-          asin: audiobook.audibleAsin || '',
-          title: audiobook.title,
-          author: audiobook.author,
-          narrator: audiobook.narrator || undefined,
-        });
-
-        if (match) {
-          const originalStatus = request.status;
-          logger.info(
-            `Match found! "${audiobook.title}" -> "${match.title}"` +
-            (originalStatus !== 'downloaded' ? ` (was '${originalStatus}')` : '')
-          );
-
-          // Update audiobook with matched library item ID (plexGuid or abs_item_id)
-          const updateData: any = { updatedAt: new Date() };
-
-          if (backendMode === 'audiobookshelf') {
-            updateData.absItemId = match.plexGuid; // plexGuid field stores the externalId from either backend
-          } else {
-            updateData.plexGuid = match.plexGuid;
-          }
-
-          await prisma.audiobook.update({
-            where: { id: audiobook.id },
-            data: updateData,
-          });
-
-          // Update request to available and clear any error state
-          await prisma.request.update({
-            where: { id: request.id },
-            data: {
-              status: 'available',
-              completedAt: new Date(),
-              errorMessage: null,        // Clear any error state
-              searchAttempts: 0,          // Reset retry counters
-              downloadAttempts: 0,
-              importAttempts: 0,
-              updatedAt: new Date(),
-            },
-          });
-
-          // Send notification that audiobook is now available
-          const { getJobQueueService } = await import('../services/job-queue.service');
-          const jobQueue = getJobQueueService();
-          await jobQueue.addNotificationJob(
-            'request_available',
-            request.id,
-            audiobook.title,
-            audiobook.author,
-            request.user.plexUsername || 'Unknown User',
-            undefined,
-            'audiobook'
-          ).catch((error) => {
-            logger.error('Failed to queue notification', { error: error instanceof Error ? error.message : String(error) });
-          });
-
-          matchedCount++;
-
-          // Note: Audiobookshelf metadata matching is handled in the file hash phase above
-          // Items without ASIN get file-hash-matched ASIN, items with ASIN already have correct metadata
-        }
-      } catch (error) {
-        logger.error(`Failed to match request ${request.id}: ${error instanceof Error ? error.message : 'Unknown error'}`);
-      }
-    }
-
-    logger.info(`Matched ${matchedCount}/${matchableRequests.length} requests`, {
+    logger.info(`Matched ${matching.matched}/${matching.total} requests`, {
       librariesScanned: libraryIds.length,
-      totalScanned,
+      totalScanned: libraryItems.length,
       newCount,
       updatedCount,
       skippedCount,
@@ -546,7 +430,7 @@ export async function processScanPlex(payload: ScanPlexPayload): Promise<any> {
       requestsReset,
       orphanedAudiobooksReset,
       orphanedRequestsReset,
-      matchedDownloads: matchedCount,
+      matchedDownloads: matching.matched,
     });
 
     return {
@@ -554,7 +438,7 @@ export async function processScanPlex(payload: ScanPlexPayload): Promise<any> {
       message: `Library scan completed successfully (${backendMode})`,
       backendMode,
       libraryIds,
-      totalScanned,
+      totalScanned: libraryItems.length,
       newCount,
       updatedCount,
       skippedCount,
@@ -564,7 +448,7 @@ export async function processScanPlex(payload: ScanPlexPayload): Promise<any> {
       orphanedAudiobooksReset,
       orphanedRequestsReset,
       newAudiobooks: results,
-      matchedDownloads: matchedCount,
+      matchedDownloads: matching.matched,
     };
   } catch (error) {
     logger.error(`Error: ${error instanceof Error ? error.message : 'Unknown error'}`);

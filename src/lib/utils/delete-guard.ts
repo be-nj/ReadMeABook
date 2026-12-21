@@ -19,6 +19,8 @@ export interface DeleteGuardContext {
   targetPath?: string;
   /** Media library root. */
   mediaDir: string;
+  /** Media folders of the shelves (multi-library): protected like mediaDir. */
+  shelfMediaDirs?: string[];
   /** Download roots: download_dir, per-client download_dir/customPath, per-client mapped localPath. */
   downloadRoots: string[];
   /** Other protected roots (e.g. /bookdrop). */
@@ -141,7 +143,7 @@ export function isStrictlyInside(child: CanonicalPath, parent: CanonicalPath): b
  * Rules (any match refuses):
  *  a. candidate equals, contains, or sits inside the organize target
  *  b. candidate equals or contains any configured root (media, download, other)
- *  c. candidate is inside the media dir, unless it is inside a download root
+ *  c. candidate is inside the media dir (or a shelf's media folder), unless it is inside a download root
  *     that itself sits strictly inside the media dir (or allowMediaSources)
  *
  * Returns the path the caller must act on: the canonical path that was checked.
@@ -154,7 +156,7 @@ export async function assertSafeToDelete(candidate: string, ctx: DeleteGuardCont
   }
 
   const target = ctx.targetPath ? await canonicalize(ctx.targetPath) : undefined;
-  const media = await canonicalize(ctx.mediaDir);
+  const mediaRoots = await Promise.all([ctx.mediaDir, ...(ctx.shelfMediaDirs ?? [])].map(canonicalize));
   const downloads = await Promise.all(ctx.downloadRoots.filter(Boolean).map(canonicalize));
   const others = await Promise.all((ctx.otherRoots || []).filter(Boolean).map(canonicalize));
 
@@ -169,13 +171,14 @@ export async function assertSafeToDelete(candidate: string, ctx: DeleteGuardCont
     }
 
     // Rule b: configured roots
-    for (const root of [media, ...downloads, ...others]) {
+    for (const root of [...mediaRoots, ...downloads, ...others]) {
       if (isSameEntry(c, root)) throw refuse(`it is a configured root (${root.path})`);
       if (isStrictlyInside(root, c)) throw refuse(`it contains a configured root (${root.path})`);
     }
 
     // Rule c: media library
-    if (isStrictlyInside(c, media) && !ctx.allowMediaSources) {
+    for (const media of mediaRoots) {
+      if (!isStrictlyInside(c, media) || ctx.allowMediaSources) continue;
       const insideNestedDownloadRoot = downloads.some(
         (d) => isStrictlyInside(d, media) && isStrictlyInside(c, d)
       );

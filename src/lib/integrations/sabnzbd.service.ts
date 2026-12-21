@@ -9,8 +9,12 @@ import https from 'https';
 import FormData from 'form-data';
 import { RMABLogger } from '@/lib/utils/logger';
 import { fetchDownloadSource, type SourceAuth } from '@/lib/integrations/download-source';
+import { newznabNzbName, nzbSourceUnreachableMessage } from '@/lib/integrations/nzb-filename';
+import type { IndexerServerType } from '@/lib/utils/indexer-server-type';
 import { urlForLog } from '@/lib/utils/prowlarr-url';
 import { PathMapper, PathMappingConfig } from '@/lib/utils/path-mapper';
+import { findCategory } from '@/lib/utils/download-category';
+import { parseSabCategories, sabCategoryFolder } from './sabnzbd-categories';
 import {
   duplicateOfNewJob,
   findExistingJob,
@@ -27,6 +31,7 @@ import {
   ProtocolType,
   DownloadInfo,
   DownloadStatus,
+  QueuedDeleteResult,
   AddDownloadOptions,
   AddDownloadResult,
   ConnectionTestResult,
@@ -133,6 +138,7 @@ export class SABnzbdService implements IDownloadClient {
   private baseUrl: string;
   private apiKey: string;
   private defaultCategory: string;
+  private categoryOwned: boolean;
   private defaultDownloadDir: string;
   private disableSSLVerify: boolean;
   private httpsAgent?: https.Agent;
@@ -144,11 +150,13 @@ export class SABnzbdService implements IDownloadClient {
     defaultCategory: string = 'readmeabook',
     defaultDownloadDir: string = '/downloads',
     disableSSLVerify: boolean = false,
-    pathMappingConfig?: PathMappingConfig
+    pathMappingConfig?: PathMappingConfig,
+    categoryOwned: boolean = true // false: the category already existed; never created or re-pathed
   ) {
     this.baseUrl = baseUrl.replace(/\/$/, '');
     this.apiKey = apiKey?.trim() || '';
     this.defaultCategory = defaultCategory;
+    this.categoryOwned = categoryOwned;
     this.defaultDownloadDir = defaultDownloadDir;
     this.disableSSLVerify = disableSSLVerify;
     this.pathMappingConfig = pathMappingConfig || { enabled: false, remotePath: '', localPath: '' };
@@ -266,7 +274,8 @@ export class SABnzbdService implements IDownloadClient {
    *
    * SABnzbd config structure:
    * - misc.complete_dir: The base folder where completed downloads are stored
-   * - categories: Object mapping category names to their settings (dir is relative to complete_dir)
+   * - categories: array of {name, dir, ...} with `*` first (dir is relative to complete_dir);
+   *   parsed by parseSabCategories, which throws on a list it can't read
    */
   async getConfig(): Promise<SABnzbdConfig> {
     const response = await this.client.get('/api', {
@@ -285,25 +294,16 @@ export class SABnzbdService implements IDownloadClient {
     // Extract complete_dir from misc section
     // This is where SABnzbd stores completed downloads before category subdirectories are applied
     const completeDir = config.misc?.complete_dir || '';
+    const categories = parseSabCategories(config.categories);
 
     logger.debug('SABnzbd config retrieved from API', {
       completeDir: completeDir || '(not configured)',
       downloadDir: config.misc?.download_dir || '(not set)',
-      categoryCount: Object.keys(config.categories || {}).length,
-      categories: Object.entries(config.categories || {}).map(([name, details]: [string, any]) => ({
-        name,
-        dir: details.dir || '(root)',
-      })),
+      categoryCount: categories.length,
+      categories: categories.map((c) => ({ name: c.name, dir: c.dir || '(root)' })),
     });
 
-    return {
-      version: config.version || '',
-      completeDir,
-      categories: Object.entries(config.categories || {}).map(([name, details]: [string, any]) => ({
-        name,
-        dir: details.dir || '',
-      })),
-    };
+    return { version: config.version || '', completeDir, categories };
   }
 
   /**
@@ -379,6 +379,10 @@ export class SABnzbdService implements IDownloadClient {
    * Called before every download to ensure path settings stay synchronized.
    */
   async ensureCategory(): Promise<void> {
+    if (!this.categoryOwned) {
+      logger.debug(`Category "${this.defaultCategory}" already existed in SABnzbd; left as is`);
+      return;
+    }
     try {
       logger.debug('ensureCategory() called - syncing category path with SABnzbd');
 
@@ -431,7 +435,8 @@ export class SABnzbdService implements IDownloadClient {
       });
 
       // Check if category exists and has the correct path
-      const existingCategory = config.categories.find(cat => cat.name === this.defaultCategory);
+      const existingName = findCategory(config.categories.map(cat => cat.name), this.defaultCategory);
+      const existingCategory = config.categories.find(cat => cat.name === existingName);
 
       logger.debug('Checking existing category', {
         categoryName: this.defaultCategory,
@@ -467,7 +472,7 @@ export class SABnzbdService implements IDownloadClient {
         logger.info(`Updating category "${this.defaultCategory}" path from "${existingCategory.dir || '(root)'}" to "${categoryPath || '(root)'}"`);
         logger.debug('SABnzbd API call: set_config (update category)', {
           section: 'categories',
-          keyword: this.defaultCategory,
+          keyword: existingCategory.name,
           oldDir: existingCategory.dir,
           newDir: categoryPath,
         });
@@ -476,7 +481,7 @@ export class SABnzbdService implements IDownloadClient {
           params: {
             mode: 'set_config',
             section: 'categories',
-            keyword: this.defaultCategory,
+            keyword: existingCategory.name,
             dir: categoryPath,
             output: 'json',
             apikey: this.apiKey,
@@ -552,7 +557,7 @@ export class SABnzbdService implements IDownloadClient {
       logger.info(`Downloaded NZB file: ${nzbBuffer.length} bytes`);
 
       // Extract filename from Content-Disposition header, URL path, or use fallback
-      filename = this.extractNZBFilename(url, source.headers['content-disposition'] as string | undefined);
+      filename = this.extractNZBFilename(url, source.headers['content-disposition'] as string | undefined, options?.releaseTitle, options?.sourceAuth?.serverType);
     } catch (error) {
       if (axios.isAxiosError(error)) {
         const status = error.response?.status;
@@ -564,12 +569,8 @@ export class SABnzbdService implements IDownloadClient {
             error
           );
         }
-        if (error.code === 'ECONNREFUSED') {
-          throw new Error('Failed to download NZB file: Connection refused. Is Prowlarr running?');
-        }
-        if (error.code === 'ETIMEDOUT' || error.code === 'ENOTFOUND') {
-          throw new Error('Failed to download NZB file: Connection timed out. Check Prowlarr URL and network.');
-        }
+        const unreachable = nzbSourceUnreachableMessage(error.code, options?.sourceAuth?.serverType);
+        if (unreachable) throw new Error(unreachable);
       }
       throw error;
     }
@@ -659,7 +660,7 @@ export class SABnzbdService implements IDownloadClient {
    * Extract a usable filename for the NZB upload.
    * Tries Content-Disposition header first, then URL path, then falls back to a default.
    */
-  private extractNZBFilename(url: string, contentDisposition?: string): string {
+  private extractNZBFilename(url: string, contentDisposition?: string, releaseTitle?: string, serverType?: IndexerServerType): string {
     // Try Content-Disposition header (e.g., 'attachment; filename="My.Audiobook.nzb"')
     if (contentDisposition) {
       const match = contentDisposition.match(/filename[*]?=(?:UTF-8''|"?)([^";]+)/i);
@@ -672,7 +673,9 @@ export class SABnzbdService implements IDownloadClient {
       }
     }
 
-    // Try extracting from URL path (before query params)
+    // A Newznab t=get link: the release title; else the URL path (before query params)
+    const newznabName = newznabNzbName(url, releaseTitle, serverType);
+    if (newznabName) return newznabName;
     try {
       const urlPath = new URL(url).pathname;
       const basename = urlPath.split('/').pop();
@@ -840,6 +843,31 @@ export class SABnzbdService implements IDownloadClient {
   }
 
   /**
+   * Cancel: queue delete with the job's files, never history. 'deleted' only when SABnzbd confirms
+   * it: its answer's nzo_ids name this job, or (an answer that names none, older versions) a re-read
+   * finds the job nowhere. Still queued after the delete: 'unconfirmed'; it had left the queue first
+   * (post-processing or history): 'not_queued'.
+   */
+  async deleteQueuedDownload(nzbId: string): Promise<QueuedDeleteResult> {
+    logger.info(`Deleting NZB from queue (cancel): ${nzbId}`);
+    const response = await this.client.get('/api', {
+      params: { mode: 'queue', name: 'delete', value: nzbId, del_files: '1', output: 'json', apikey: this.apiKey },
+    });
+    const data = response.data;
+    logger.info(`SABnzbd queue delete response: ${JSON.stringify(data)}`);
+
+    const deletedIds: unknown[] | null = Array.isArray(data?.nzo_ids) ? data.nzo_ids : null;
+    if (deletedIds?.includes(nzbId)) return 'deleted';
+    if (!deletedIds && data?.status === false) {
+      throw new Error(data.error || `Failed to delete NZB ${nzbId} from queue`);
+    }
+    if ((await this.getQueue()).some((item) => item.nzbId === nzbId)) return 'unconfirmed';
+    // It named the jobs it deleted, not this one: the job had left the queue
+    if (deletedIds) return 'not_queued';
+    return (await this.getNZB(nzbId)) ? 'not_queued' : 'deleted';
+  }
+
+  /**
    * Archive NZB from history (hides from main view but preserves for troubleshooting)
    * Note: SABnzbd's default behavior is to archive. Use archive=0 to permanently delete.
    */
@@ -947,9 +975,22 @@ export class SABnzbdService implements IDownloadClient {
     await this.archiveCompletedNZB(id);
   }
 
-  /** Not applicable for usenet clients */
+  /** SABnzbd's category names (its default `*` left out); throws when they can't be read */
   async getCategories(): Promise<string[]> {
-    return [];
+    try {
+      const config = await this.getConfig();
+      return config.categories.map((category) => category.name).filter((name) => name && name !== '*');
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      logger.error('Failed to get categories', { error: message });
+      throw new Error(`Failed to get SABnzbd categories: ${message}`);
+    }
+  }
+
+  /** The folder `category` writes jobs to, as SABnzbd sees it; null when unknown, throws when unreadable */
+  async getCategoryFolder(category: string): Promise<string | null> {
+    const config = await this.getConfig();
+    return sabCategoryFolder(config.completeDir, config.categories, category);
   }
 
   /** Not applicable for usenet clients */

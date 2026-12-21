@@ -69,6 +69,7 @@ const clientReporting = (status: 'completed' | 'failed', errorMessage?: string) 
 });
 
 const stubFailedRelease = () => {
+  prismaMock.downloadHistory.findFirst.mockResolvedValue({ id: 'dh-1' }); // the request's current download
   prismaMock.downloadHistory.findUnique.mockResolvedValue({
     id: 'dh-1',
     torrentName: 'Book - Author [M4B]',
@@ -127,6 +128,7 @@ describe('processMonitorDownload with a cancelled or deleted request', () => {
     expect(prismaMock.request.update).not.toHaveBeenCalled();
     expect(prismaMock.request.updateMany).not.toHaveBeenCalled();
     expect(prismaMock.downloadHistory.update).not.toHaveBeenCalled();
+    expect(prismaMock.downloadHistory.updateMany).not.toHaveBeenCalled();
     expect(jobQueueMock.addMonitorJob).not.toHaveBeenCalled();
     expect(jobQueueMock.addOrganizeJob).not.toHaveBeenCalled();
   });
@@ -181,7 +183,7 @@ describe('processMonitorDownload with a cancelled or deleted request', () => {
   it('still marks an active request failed and auto-blocks a local Transmission error', async () => {
     stubFailedRelease();
     downloadClientManagerMock.getClientServiceForProtocol.mockResolvedValue(
-      clientReporting('failed', 'No space left on device')
+      clientReporting('failed', 'File name too long')
     );
 
     const { processMonitorDownload } = await import('@/lib/processors/monitor-download.processor');
@@ -193,15 +195,33 @@ describe('processMonitorDownload with a cancelled or deleted request', () => {
     );
     expect(prismaMock.downloadHistory.update).toHaveBeenCalledWith({
       where: { id: 'dh-1' },
-      data: { downloadStatus: 'failed', downloadError: 'Download failed in transmission' },
+      data: { downloadStatus: 'failed', downloadError: 'Download failed in Transmission' },
     });
     expect(prismaMock.blockedRelease.upsert).toHaveBeenCalledWith(
       expect.objectContaining({
-        create: expect.objectContaining({ source: 'download_fail', reasonDetail: 'No space left on device' }),
+        create: expect.objectContaining({ source: 'download_fail', reasonDetail: 'File name too long' }),
       })
     );
     expect(jobQueueMock.addNotificationJob).toHaveBeenCalledWith(
-      'request_error', 'req-1', 'Book', 'Author', 'user', 'Download failed in transmission'
+      'request_error', 'req-1', 'Book', 'Author', 'user', 'Download failed in Transmission'
+    );
+  });
+
+  it('marks an active request failed without blocking when the disk is full (#332)', async () => {
+    stubFailedRelease();
+    downloadClientManagerMock.getClientServiceForProtocol.mockResolvedValue(
+      clientReporting('failed', 'No space left on device')
+    );
+
+    const { processMonitorDownload } = await import('@/lib/processors/monitor-download.processor');
+    await processMonitorDownload(payload);
+
+    expect(prismaMock.request.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ status: 'failed' }) })
+    );
+    expect(prismaMock.blockedRelease.upsert).not.toHaveBeenCalled();
+    expect(jobQueueMock.addNotificationJob).toHaveBeenCalledWith(
+      'request_error', 'req-1', 'Book', 'Author', 'user', expect.stringContaining('not the release')
     );
   });
 
@@ -217,6 +237,39 @@ describe('processMonitorDownload with a cancelled or deleted request', () => {
     });
     expect(jobQueueMock.addNotificationJob).toHaveBeenCalledWith(
       'request_error', 'req-1', 'Book', 'Author', 'user', 'No transmission client configured'
+    );
+  });
+});
+
+describe('processMonitorDownload never overwrites a row recorded as removed (#228)', () => {
+  const NOT_REMOVED = { OR: [{ downloadStatus: null }, { downloadStatus: { not: 'removed' } }] };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    jobQueueMock.addNotificationJob.mockResolvedValue(undefined);
+    prismaMock.request.findUnique.mockResolvedValue(activeRequest);
+    prismaMock.request.findFirst.mockResolvedValue(activeRequest);
+    prismaMock.request.update.mockResolvedValue({});
+    // A cancel recorded the row removed while this poll was in flight: the conditional writes match nothing
+    prismaMock.downloadHistory.updateMany.mockResolvedValue({ count: 0 });
+    downloadClientManagerMock.getClientForProtocol.mockResolvedValue({
+      id: 'client-1', type: 'transmission', name: 'Transmission', enabled: true, remotePathMappingEnabled: false,
+    });
+  });
+
+  it('the per-poll status write and the completion write both skip a removed row (NULL statuses still written)', async () => {
+    downloadClientManagerMock.getClientServiceForProtocol.mockResolvedValue(clientReporting('completed'));
+
+    const { processMonitorDownload } = await import('@/lib/processors/monitor-download.processor');
+    await processMonitorDownload(payload);
+
+    const writes = prismaMock.downloadHistory.updateMany.mock.calls.map(([args]: any[]) => args);
+    expect(writes.map((w: any) => w.data.downloadStatus)).toEqual(['completed', 'completed']);
+    for (const write of writes) {
+      expect(write.where).toEqual({ id: 'dh-1', ...NOT_REMOVED });
+    }
+    expect(prismaMock.downloadHistory.update).not.toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ downloadStatus: expect.stringMatching(/^(downloading|completed|seeding)$/) }) })
     );
   });
 });

@@ -11,8 +11,18 @@ Target directory read from database config `media_dir` (configurable in setup wi
 **Template-based organization:**
 - Config key: `audiobook_path_template`
 - Default: `{author}/{title} {asin}`
-- Variables: `{author}`, `{title}`, `{narrator}`, `{asin}`, `{year}`
-- Optional variables (narrator, asin, year) are removed if not available
+- Variables: `{author}`, `{primaryAuthor}`, `{title}`, `{narrator}`, `{asin}`, `{year}`, `{series}`, `{seriesPart}` (`src/lib/utils/path-template.util.ts`)
+- Optional variables (narrator, asin, year, series, seriesPart) are removed if not available
+- `{primaryAuthor}`: first entry of `author`, split on `,` `;` `&` (the bulk import set), skipping entries that sanitize to nothing; derived in `src/lib/utils/path-template-variables.ts`. `and` does not split. A comma always splits, so `Martin Luther King, Jr.` gives `Martin Luther King` and `Tolkien, J.R.R.` gives `Tolkien`. Role text stays (`Birgit Schmitz - Übersetzer`). No usable entry → empty, like an empty `{narrator}`
+- Paths are built at organize time only: a template change applies to books organized afterward. Existing folders are not moved; re-importing a book after a change lands it in the new folder
+
+**Formats (`{seriesPart:00}`, #250):**
+- `{seriesPart:00}`, `{seriesPart:000}`, `{seriesPart:0000}` pad the part to 2, 3 or 4 digits. Only `seriesPart` takes a format
+- Pads only a number (`1`, `1.5`) or a range with `-` (`1-3`, `1 - 3`): each integer part gets leading zeros, digits are never cut, the separator stays as written. `1`→`01`, `1.5`→`01.5`, `10`→`10`, `100`→`100`, `1-3`→`01-03`. Other shapes stay as they are (`Book 1`, `1a`, `1, 2`, `-1`, an en dash range). Empty → removed, like `{seriesPart}`
+- Plain or in a conditional block: `{Book seriesPart:00 - }` → `Book 01 - `
+- Grammar: brace content is one reference (`name` or `name:format`; the format is the letters and digits after `:`) or a conditional block (literal text + references). Both validators reject any other format (`{seriesPart:x}`, `{seriesPart:0}`, `{year:00}`) with `Unsupported format: {...}`. A `:` with no letter or digit after it (`{seriesPart:}`, `{Part: seriesPart}`) is still `Invalid characters found: :`
+- Resolver: only brace content with a supported format takes the format path (`usesFormat`, `resolveFormattedBlock` in `src/lib/utils/path-template-variables.ts`); order per value is trim → pad → sanitize. Every other brace resolves exactly as before, including a saved invalid template (`{seriesPart:x}` → `1:x`, `{seriesPart:year}` → `1:2006`)
+- Unchanged output for every other template is pinned by `tests/lib/utils/path-template.golden.test.ts` (fixture captured before formats)
 
 **Examples:**
 ```
@@ -24,6 +34,12 @@ Result: Douglas Adams/The Hitchhiker's Guide to the Galaxy (2005)/
 
 Template: {author}/{narrator}/{title}
 Result: Douglas Adams/Stephen Fry/The Hitchhiker's Guide to the Galaxy/
+
+Template: {primaryAuthor}/{title}   (author "Douglas Preston, Lincoln Child")
+Result: Douglas Preston/Relic/
+
+Template: {author}/{series}/{seriesPart:00} - {title}
+Result: Douglas Preston, Lincoln Child/Pendergast/01 - Relic/
 ```
 
 **Legacy behavior (hardcoded):**
@@ -34,16 +50,21 @@ Result: Douglas Adams/Stephen Fry/The Hitchhiker's Guide to the Galaxy/
 
 **Rationale:** Template system allows customization for different metadata agent configurations and user preferences while maintaining backward compatibility.
 
+**What a request delete removes from the book folder (#526):** an audiobook request delete removes the audio this import hashed (`filesHash`), stale `.rmab-partial-*` copies, and `cover.jpg` plus OS/ABS junk only when nothing else is left but ebooks recorded by active ebook requests; the folder goes only when empty. Ebooks of another request, user files and subfolders stay and are listed; this never removes more than the former whole-folder delete. An ebook request delete removes its recorded files (#497) and, when nothing else is left in that folder, also the junk files (`.DS_Store`, `metadata.json`, `desktop.ini`, `._*`, ...) and junk folders (`@eaDir`, `.@__thumb`), then the emptied folder and empty parents (before #526 it removed only the recorded files). Details: [request-deletion.md](../admin-features/request-deletion.md)
+
 ## Process
 
 1. Download completes in `/downloads/[torrent-name]/` or `/downloads/[filename]` (single file)
 1b. **Path stored** in `DownloadHistory.downloadPath` (mapped local path) for retry reliability — avoids reconstructing path from `torrentName` which may differ from actual folder name
-2. Identify audiobook files (.m4b, .m4a, .mp3, .mp4, .aa, .aax, .flac, .ogg) - supports both directories and single files; `selectedFiles` (`/` separators) filter the walk. Multi-disc sources (`CD1/`, `Disc 2/`) are then ordered disc by disc for the merge, copy and rename numbering, and a Manual/Bulk import of the book's own library folder stops here with nothing changed: [multi-disc-folders.md](../features/multi-disc-folders.md)
+2. Identify audiobook files (`AUDIO_EXTENSIONS`: .m4b, .m4a, .mp3, .mp4, .aa, .aax, .flac, .ogg, .opus, .aac) - every listed file is taken, no format preference; supports both directories and single files; `selectedFiles` (`/` separators) filter the walk. Multi-disc sources (`CD1/`, `Disc 2/`) are then ordered disc by disc for the merge, copy and rename numbering, and a Manual/Bulk import of the book's own library folder stops here with nothing changed: [multi-disc-folders.md](../features/multi-disc-folders.md)
+   - Mixed download, a book + a stray sample in another listed format (e.g. `Book.m4b` + `sample.opus`): both files are placed (same for an `.mp3`/`.ogg` sample)
+   - Mixed download, 3+ chapters + a stray sample in another format (e.g. `.mp3` chapters + `sample.aac`): merge skipped ("Mixed formats detected"), every file placed individually
+2b. **Chapter merge** (if enabled, multi-file books): the request shows "Merging chapters" with its progress while ffmpeg runs, else "Organizing files": [chapter-merging.md](../features/chapter-merging.md#merge-progress-216)
 3. Read media directory and path template from database config (`media_dir`, `audiobook_path_template`)
 4. Apply template to create target path: `[media_dir]/[template result]/`
 5. **Tag metadata** (if enabled, before the move) - writes correct title, author, narrator, ASIN, series, description, genre, publisher, subtitle, language to tagged copies of the audio files
 6. **ASIN step** - adds the MP4 freeform `ASIN` (with tagging on also `PUBLISHER`, `SUBTITLE`, `LANGUAGE`) to the file about to be placed, when RMAB wrote it (see MP4 Freeform Tags), then **copy** files (not move - originals stay for seeding)
-7. Copy cover art if found, else download from Audible. `coverArtUrl` must be a cached thumbnail `/api/cache/thumbnails/<file>` (plain file name, resolved in `/app/cache/thumbnails`) or an https URL on `COVER_ART_HOSTS` (`*.media-amazon.com`, `*.ssl-images-amazon.com`, `*.images-amazon.com`), up to `MAX_COVER_ART_REDIRECTS` (3) redirects with every hop checked; anything else is skipped with a warning (`src/lib/utils/cover-art-url.ts`). An existing `cover.jpg` is never replaced and not fetched for (kept, debug log; a re-import with the same cover lands here too); an empty regular-file `cover.jpg` (older interrupted write) counts as missing and is replaced (`replace` publish, size re-checked under the lock). New covers are published like audio (`src/lib/utils/cover-placement.ts` → `publishCover`): hidden partial (`copyFile` for a cached thumbnail, `writeFileAtomic` for downloaded bytes), fsync + size check, `create` publish (`EEXIST` → kept), under the per-target lock; an interrupted write leaves no `cover.jpg`. Downloaded and copied covers get the library file mode (`applyFileMode`: a refused chmod is a permission warning, a missing file a failure). At request creation, covers are stored for display if they are any http(s) URL or a safe cached path (`sanitizeCoverArtUrl`; shelf-sync Goodreads/Hardcover fallbacks stay visible); a stored cover the library can't use is replaced by a later usable one (`isLibraryCoverSource`)
+7. Copy cover art if found, else download from Audible. `coverArtUrl` must be a cached thumbnail `/api/cache/thumbnails/<file>` (plain file name, resolved in `/app/cache/thumbnails`) or an https URL on `COVER_ART_HOSTS` (`*.media-amazon.com`, `*.ssl-images-amazon.com`, `*.images-amazon.com`), up to `MAX_COVER_ART_REDIRECTS` (3) redirects with every hop checked; anything else is skipped with a warning (`src/lib/utils/cover-art-url.ts`). An existing `cover.jpg` is never replaced and not fetched for (kept, debug log; a re-import with the same cover lands here too); an empty regular-file `cover.jpg` (older interrupted write) counts as missing and is replaced (`replace` publish, size re-checked under the lock). New covers are published like audio (`src/lib/utils/cover-placement.ts` → `publishCover`): hidden partial (`copyFile` for a cached thumbnail, `writeFileAtomic` for downloaded bytes), fsync + size check, `create` publish (`EEXIST` → kept), under the per-target lock; an interrupted write leaves no `cover.jpg`. Downloaded and copied covers get the library file mode (`applyFileMode`: a refused chmod is a permission warning, a missing file a failure). At request creation, covers from shelf sync and watched lists are stored for display if they are any http(s) URL or a safe cached path (`sanitizeCoverArtUrl`; shelf-sync Goodreads/Hardcover fallbacks stay visible); a user's request stores the looked-up Audible cover, else a sent cover only when `isLibraryCoverSource` (`coverForRequestedBook`, [goodreads-sync.md](../backend/services/goodreads-sync.md#shared-sync-core)); a stored cover the library can't use is replaced by a later usable one (`isLibraryCoverSource`)
 8. **Coerce file formats** (if enabled) - rename .mp4 → .m4b and single-file .m4a → .m4b for Plex compatibility (see: Plex Format Coercion below)
 9. **Generate file hash** - SHA256 of sorted audio filenames for library matching (see: [fixes/file-hash-matching.md](../fixes/file-hash-matching.md))
 10. Update request status to `downloaded` and store file hash in `audiobooks.files_hash`
@@ -59,12 +80,13 @@ Result: Douglas Adams/Stephen Fry/The Hitchhiker's Guide to the Galaxy/
 **Configuration:**
 - Plex: `plex.trigger_scan_after_import` (boolean, default: false)
 - Audiobookshelf: `audiobookshelf.trigger_scan_after_import` (boolean, default: false)
+- Audiobookshelf: `audiobookshelf.ebook_library_id` (optional) — library scanned after an ebook import; empty scans the audiobook library (for ebook templates that place ebooks outside the audiobook library's folders)
 
 **Flow:**
 1. Files organized to media directory
 2. Request status updated to `downloaded`
 3. Check config setting (backend-specific)
-4. If enabled: Call `ILibraryService.triggerLibraryScan(libraryId)`
+4. If enabled: Call `ILibraryService.triggerLibraryScan(libraryId)` via `triggerScanAfterImport(kind)` (`post-import-scan.ts`), shared by audiobook and ebook organize
 5. Media server scans filesystem (async operation)
 6. RMAB's scheduled check eventually detects new book
 7. Request status updates to `available`
@@ -72,12 +94,14 @@ Result: Douglas Adams/Stephen Fry/The Hitchhiker's Guide to the Galaxy/
 **Implementation:**
 - Uses existing `ILibraryService` abstraction
 - `PlexLibraryService.triggerLibraryScan()` → `POST /library/sections/{id}/refresh`
-- `AudiobookshelfLibraryService.triggerLibraryScan()` → `POST /api/libraries/{id}/scan`
+- `AudiobookshelfLibraryService.triggerLibraryScan()` → `POST /api/libraries/{id}/scan` (`triggerABSScan`: id URL-encoded as one path segment; empty, `.`, `..` refused before any request)
 - Called from `organize-files.processor.ts` after status update
 - Backend-agnostic using factory pattern
 
 **Error Handling:**
-- Scan failures logged but don't fail organize job
+- Scan failures logged but don't fail organize job (incl. a refused library id)
+- Library id missing (Plex or Audiobookshelf): warn `Library ID not configured for <backend>, skipping <kind> scan` (was an error for audiobook imports)
+- Scan after import off: info `<backend> filesystem scan trigger disabled (relying on filesystem watcher)` for both kinds (ebook imports logged it at debug)
 - Graceful degradation: scheduled scans eventually detect the book
 - Non-blocking: async operation doesn't delay other jobs
 
@@ -113,7 +137,7 @@ Result: Douglas Adams/Stephen Fry/The Hitchhiker's Guide to the Galaxy/
   - M4B/M4A/MP4: `description` (`desc`) + `synopsis` (`ldes`), each capped
   - MP3: `description` (TXXX); FLAC: `comment` (= Vorbis `DESCRIPTION`; replaces the source's DESCRIPTION/COMMENT, which ffmpeg reads as one `comment`; a `description` key would add a second one, read as "old;new")
 - `genre` - top-level genres (`primaryGenres`, no sub-genre tags) joined with `; `; `/` or `;` in a name → ` & ` (split/trim/join; Audiobookshelf splits on `/`, `//`, `;`)
-- M4B/M4A/MP4 only: `media_type=2` (`stik` Audiobook), `gapless_playback=1` (`pgap`) - always written, before `-movflags +faststart`
+- M4B/M4A/MP4 only: `media_type=2` (`stik` Audiobook), `gapless_playback=1` (`pgap`) - always written, before `-movie_timescale 1000` (see MP4 Movie Timescale) and `-movflags +faststart`
 - Publisher, subtitle, language - from the lookup only (`publisherName`, `subtitle`, `language`; the book row stores none). `sanitizeShortTagValue` (`metadata-text.ts`; `bookDetailValues` applies it to all three): non-strings ignored, bounded, whitespace runs → one space, C0 controls dropped, lone surrogates and U+FFFE/U+FFFF → U+FFFD (ffprobe reads neither back as written, which would fail the post-step for every tag, the ASIN included), capped at `MAX_SHORT_TAG_BYTES` (1 KiB). Language: first letter capitalized (`languageTagValue`, "english" → "English", as Audiobookshelf shows it; not an ISO 639 code). Empty → not written (MP3/FLAC keep the source's; an MP4's remux drops the source's freeform tags)
   - M4B/M4A/MP4: freeform `PUBLISHER`, `SUBTITLE`, `LANGUAGE` (ASIN step; ffmpeg drops them)
   - MP3: `publisher` (TPUB), `TIT3` (the ID3 subtitle frame) plus `subtitle=` (clears a source `TXXX:SUBTITLE`, which would sit next to TIT3), `language` (TLAN, the name; ID3 expects ISO 639-2 there)
@@ -142,7 +166,7 @@ ffprobe -v quiet -print_format json -show_format "audiobook.m4b" | grep -i asin
 exiftool "audiobook.m4b" | grep -i asin
 ```
 
-**MP4 layout:** every tagged MP4 is written moov first: ffmpeg `-movflags +faststart` on the tagging pass (always), and the freeform post-step also writes moov first. A post-step that refuses or fails leaves ffmpeg's output as it is (moov first, no freeform tags) and logs a warning.
+**MP4 layout:** every tagged MP4 is written with movie timescale 1000 (when the muxer has the option) and moov first: ffmpeg `-movflags +faststart` on the tagging pass (always), and the freeform post-step also writes moov first. A post-step that refuses or fails leaves ffmpeg's output as it is (moov first, no freeform tags) and logs a warning.
 
 ### MP4 Freeform Tags
 
@@ -162,14 +186,48 @@ exiftool "audiobook.m4b" | grep -i asin
 
 **Verification:** before anything is written, the new moov's chunk offsets = offsets computed from the input, chunk sizes unchanged, each tag present exactly once; after the write and before rename: output size and top-level layout as planned, written moov bytes = the verified moov, chunk bytes equal input's (every chunk of non-audio tracks up to 1 MiB each, 64 spread audio chunks × 4 KiB), ffprobe reads every tag. All handles closed before rename (Windows).
 
-**Call site (one):** `file-organizer.ts`, per audio file right before placement, on the file about to be placed when RMAB wrote it: the tagged copy (`${file}.tmp`), else the merged file (tagging off, or the tagging pass failed on it). Never on a download's own file (tagging off, no merge → no ASIN in MP4s). It runs after the merge's own checks. The merger and tagger never write the ASIN; `metadata_tagging_enabled` is read once per `organize()`, or taken from `placement.metadataTaggingEnabled` (unreadable → tagging off, warning + `result.errors` "Metadata tagging skipped: could not read setting (<msg>)"). With tagging off it gets the ASIN only (publisher/subtitle/language are metadata tags). A write logs "Embedded ASIN <asin>, PUBLISHER, SUBTITLE, LANGUAGE in <file>" (info, the tags it was given); a refused one logs a warning naming every tag ("ASIN, PUBLISHER tags not written (<reason>)").
+**Call site (one):** `file-organizer.ts`, per audio file right before placement, on the file about to be placed when RMAB wrote it: the tagged copy (see Temp Names Per Run), else the merged file (tagging off, or the tagging pass failed on it). Never on a download's own file (tagging off, no merge → no ASIN in MP4s). It runs after the merge's own checks. The merger and tagger never write the ASIN; `metadata_tagging_enabled` is read once per `organize()`, or taken from `placement.metadataTaggingEnabled` (unreadable → tagging off, warning + `result.errors` "Metadata tagging skipped: could not read setting (<msg>)"). With tagging off it gets the ASIN only (publisher/subtitle/language are metadata tags). A write logs "Embedded ASIN <asin>, PUBLISHER, SUBTITLE, LANGUAGE in <file>" (info, the tags it was given); a refused one logs a warning naming every tag ("ASIN, PUBLISHER tags not written (<reason>)").
 
 **Resources:**
-- Disk: the merge check (`TEMP_DIR`) counts the estimated merged size × (1 merged file, + 1 post-step copy when there are freeform tags to write, + 1 tagged copy when tagging is on): 1x-3x. Freeform tags: the ASIN, and with tagging on publisher/subtitle/language. A tagged single file with an ASIN needs 2x its size next to the download (tagged copy + post-step copy)
+- Disk: the merge check (`TEMP_DIR` itself, not the run folder) counts the estimated merged size × (1 merged file, + 1 post-step copy when there are freeform tags to write, + 1 tagged copy when tagging is on): 1x-3x. Freeform tags: the ASIN, and with tagging on publisher/subtitle/language. A tagged single file with an ASIN needs 2x its size next to the download (tagged copy + post-step copy)
 - Memory: peak ≈ 2x the moov while planning (the read moov is the scratch copy, offsets shifted in place, plus the assembled new moov; then 1x) + ~32 bytes per chunk (`Float64Array` offsets/sizes: the plan's old tables, and the re-analysis of the new moov during verification); moov capped at 128 MiB. Read-back compares run in 1 MiB chunks
 - Time: tagging ffmpeg timeout `ffmpegRemuxTimeoutMs(size)` = 120 s + 120 s/GiB (+faststart writes the file twice); the merger's codec-copy timeout is at least that for its estimated size
 
 **Fields (#208):** `ASIN` always; `PUBLISHER`, `SUBTITLE`, `LANGUAGE` with tagging on (Audiobookshelf 2.37.1 reads `publisher`, `subtitle`, `language` from these names). New fields go in `buildMp4FreeformTags`; a value empty after sanitizing is left out (the post-step writes all tags or none, so one bad value must not cost the ASIN).
+
+### MP4 Movie Timescale (#511)
+
+**Code:** `src/lib/utils/mp4-movie-timescale.ts`; used by both ffmpeg MP4 writers: the tagger's MP4 argv (`metadata-tagger.ts`) and the chapter merger (`chapter-merger.ts`, copy and re-encode)
+- Cause: FFmpeg 9 (commit 51f5f60443, n9.0+, still on master) sets the mov muxer's default `movie_timescale` to the LCM of every stream's time base. The QuickTime chapter (text) track takes that timescale; `ff_mov_check_timestamp` drops a chapter sample whose duration is over INT_MAX ("Application provided duration ... is invalid") and clamps a dts jump of INT_MAX or more to the previous dts + 1 ("out of range"). ffmpeg still exits 0
+- A demuxed `covr` cover has time base 1/90000, so the limit per chapter is (2^31-1)/timescale:
+
+| Audio | With cover | Without cover |
+|---|---|---|
+| 22.05 / 44.1 kHz | 4,410,000 → 487 s | sample rate → 27.1 h / 13.5 h |
+| 48 kHz | 720,000 → 2983 s | 48000 → 12.4 h |
+
+- Readers: ffprobe (and Audiobookshelf) build chapters from Nero `chpl`, then overwrite them by index from the chapter track's samples: dropped samples shift later titles up, clamped ones start near 0 with zero length. When only trailing chapters are long, the table reads intact but the track has fewer samples (players that read the track lose chapters)
+- Fix: `movieTimescaleArgs()` → `['-movie_timescale', '1000']` (`MOVIE_TIMESCALE`, ffmpeg 8's default: movie-level durations and chapter times in ms, limit 24.8 days per chapter) or `[]`. Placed before `-movflags +faststart`; never in MP3/FLAC argv
+- Gate: `ffmpeg -hide_banner -h muxer=mp4` (execFile, 15 s timeout) once per process; the flag only when a line starts with `-movie_timescale` (9.0.2 lists it "(default 0)", 8.1.2 "(default 1000)"). The option exists from FFmpeg 5.0; an older build would reject it at argv parse (every MP4 tag and merge failing) and already writes 1000. A failed probe gives `[]`, is logged once at debug and is run again on the next call
+- Check a placed file: `ffprobe -v error -select_streams d -show_entries stream=nb_frames,time_base -of csv=p=0 book.m4b` must give one frame per chapter (`ffprobe -v error -show_chapters -of csv=p=0 book.m4b | wc -l`). The frame count is the check: an intact file tagged by v1.2.4-v1.2.12 can show `1/4410000` or `1/22050`; files tagged after this fix show `1/1000`
+- Tests: `tests/utils/mp4-movie-timescale.test.ts` (probe, argv of both sites), `tests/utils/metadata-tagger.chapters.integration.test.ts` (real ffmpeg: cover + 100/600/600 s and cover + 6 mixed chapters at 22.05 kHz; table, track sample count and time base, cover, audio packets), e2e `regressions/511-chapters-cover.spec.ts`. Re-run them on any ffmpeg bump
+
+### Chapter Guard (#511)
+
+**Code:** `src/lib/utils/chapter-guard.ts`; call site `file-organizer.ts`, per audio file after the MP4 freeform step and before placement (checks the final tagged copy)
+- Why: ffmpeg 9.x's tagging remux broke chapter tables of MP4s with a cover and long chapters (see MP4 Movie Timescale); with that fix the guard should not fire for #511, and it stays as the safety net for the next muxer change
+- Blind spot: it compares the ffprobe chapter table only, so a chapter track that lost trailing samples while `chpl` keeps the table intact passes as `kept`
+- `probeChapters(file)` → `{ title, start, end }[]` (seconds): `ffprobe -v error -show_chapters -of json`, execFile argv (no shell), 60 s timeout, 16 MiB maxBuffer; title key case-insensitive
+- `firstChapterDifference(before, after)` → 1-based first differing chapter, 0 = same: count, titles (exact, in order), start and end each within `CHAPTER_TOLERANCE_S` (0.1 s; NaN differs)
+- `checkTaggedChapters(source, tagged, name)` → `kept` | `unchecked` | `changed` (+ `warning`), runs on every tagged copy (all formats; only `organize()` tags: download imports, Manual/Bulk Import, request retries)
+
+| Case | Result |
+|------|--------|
+| source has no chapters | `kept` (tagged copy not probed) |
+| tables match | `kept`, tagged copy placed |
+| tables differ, or ffprobe fails on the tagged copy | `changed`: original placed exactly as with tagging off (`placeAudio` without a derivative), tagged copy removed, record `tagsDropped: 'tagging changed the chapter table'`, `result.errors` reason; warn `Tagging changed the chapter table of <file> (N chapters before, M after, first change at chapter K), so it was imported without tags` |
+| ffprobe fails on the source | `unchecked`: tagged copy placed as before; warn `Could not read the chapter table of <file> (<msg>); the tagged copy is used without a chapter check` |
+
 
 **Configuration:**
 - Key: `metadata_tagging_enabled` (Configuration table)
@@ -177,7 +235,7 @@ exiftool "audiobook.m4b" | grep -i asin
 - Configurable in: Setup wizard (Paths step), Admin settings (Paths tab)
 
 **Implementation:**
-- Uses ffmpeg with `-codec copy -movflags +faststart` for MP4 (no re-encoding, metadata only); timeout scales with the file size
+- Uses ffmpeg with `-codec copy -movie_timescale 1000 -movflags +faststart` for MP4 (no re-encoding, metadata only; the timescale only when the muxer lists it); timeout scales with the file size
 - The ASIN step (MP4 Freeform Tags) runs later, on the file being placed; its warnings are logged and do not fail the import
 - Fast (no audio transcoding)
 - Lossless (original audio preserved)
@@ -200,7 +258,7 @@ exiftool "audiobook.m4b" | grep -i asin
 - `src/lib/processors/organize-tag-details.ts` - description/genres for the tags
 
 **Requirements:**
-- ffmpeg + ffprobe must be on PATH (`/usr/local/bin`)
+- ffmpeg + ffprobe must be on PATH (`/usr/local/bin`); outside the image, FFmpeg 5.0 or newer is recommended (older builds work, without the timescale flag, which they do not need)
 - **Image install** (`dockerfile.unified`): see [deployment/unified.md](../deployment/unified.md) → ffmpeg (pinned static 9.0.2, amd64 + arm64)
 - Codecs/formats RMAB needs: demux concat/ffmetadata/mov/mp3/flac/aac/ogg; decode mp3/flac/aac/alac/ogg (vorbis, opus); encode aac (libfdk_aac optional, not in image); mux mp4/ipod/mp3/flac/null; bsf aac_adtstoasc
 - **Verify installation:** `docker exec readmeabook ffmpeg -version`
@@ -270,18 +328,16 @@ exiftool "audiobook.m4b" | grep -i asin
 **Cleanup Job:** `cleanup_seeded_torrents` (every 30 mins)
 1. Find requests with status 'available' or soft-deleted (orphaned downloads)
 2. Query qBittorrent for actual `seeding_time` field
-3. **CRITICAL: Check if torrent hash is shared by other active requests**
-   - Any of them not finished, or not done seeding by its own indexer (#283) → Skip torrent deletion, only hard-delete the soft-deleted request record
-   - Else → Delete torrent + files, mark every sharing row removed ([request-deletion.md](../admin-features/request-deletion.md))
+3. **CRITICAL: Check whether another request keeps the shared torrent** (`torrentHolds()`, rule: [request-deletion.md#shared-torrent-holds](../admin-features/request-deletion.md#shared-torrent-holds), #283, #545)
+   - Held → skip torrent deletion; a soft-deleted candidate is hard-deleted, or stays soft-deleted when the hold is `until_met`
+   - Else → Delete torrent + files, mark every sharing row removed
 4. Delete torrent + files only after seeding requirement met
 5. Respects config (0 = never cleanup)
 
 **Shared Torrent Protection:**
 When user deletes and re-requests the same audiobook:
 - Both requests share the same torrent hash (same files)
-- Cleanup finds old soft-deleted request
-- Before deleting torrent, checks if any active (non-deleted) request uses same hash
-- If found → Keeps torrent, only removes soft-deleted database record
+- Active, deleted and cancelled requests on the hash are asked per [Shared Torrent Holds](../admin-features/request-deletion.md#shared-torrent-holds); deleted and cancelled ones hold only through a row that owns the torrent
 - Prevents deleting source files for active requests during chapter merging
 
 ## Post-Organize Cleanup Safety
@@ -313,6 +369,25 @@ When user deletes and re-requests the same audiobook:
 - Manual vs download job: `isManualImport = !downloadHistoryId && typeof cleanupSource === 'boolean'` (manual sends `true`, bulk `false`; download jobs leave it unset). A failed manual/bulk import → request `failed` with `Import from <path> did not complete: <error>. Fix the folder and run the import again.`, one notification without the path, result `success: false` (not thrown, so no queue retries); never `awaiting_import` (that path re-queues the request's last client download).
 - Windows drive roots normalize to `C:/` (`normalizeGuardPath`), never `C:.` (the drive's current directory).
 - `media_dir` resolution shared via `src/lib/utils/media-dir.ts` (`media_dir` → `MEDIA_DIR` → `/media/audiobooks`).
+- Multi-library: each shelf's media folder (`audiobookshelf.shelves[].mediaPath`) counts as a media folder like `media_dir` in rules b/c, the request delete, hard links and the delivered-request link (`shelfMediaDirs`). An unreadable shelves setting refuses every delete.
+
+### Download cleanup in a category RMAB did not create
+**Code:** `src/lib/processors/shared-category-cleanup.ts`
+- ReadMeABook imports every audio file in the folder the client reports for the job, so a folder shared with another app must never be swept
+- Usenet jobs only (torrent cleanup unchanged). After the provenance gate, blocker re-walk and guard, `chooseCleanupMode()` asks the usenet client through a fresh, uncached service for the job (`getDownload(downloadClientId)`: its `category` and `downloadPath`), never the setting alone, and fails closed:
+
+| Job as the client reports it | Mode |
+|---|---|
+| its `downloadPath`, mapped (`PathMapper.transform` with the client's mapping, as at completion), is not the stored `DownloadHistory.downloadPath` (a reused job id, e.g. NZBGet after cleared history) | skip, info `the client's job <id> is another download now (at <path>)`; checked before every mode below |
+| category is RMAB's own (`ownsCategory(jobCategory, config.ownedCategory)`: `readmeabook` or the current `ownedCategory`) | full: whole-folder removal, parent sweep (as before) |
+| any other category, the job in a folder of its own | careful (below) |
+| any other category, the job folder is (or holds) the category's own folder (SABnzbd `complete_dir` + the category's `dir`, a trailing `*` ignored; NZBGet `CategoryN.DestDir`, else `DestDir` [+ `/<name>` unless `AppendCategoryDir=no`]) | skip: nothing removed, no history archive; info `Download cleanup skipped: the job has no folder of its own (...); download kept` |
+| either folder not an absolute path (`/`, a drive letter or UNC): SABnzbd's default relative `complete_dir` (`Downloads/complete`), a relative NZBGet `DestDir`, a job path reported relative | skip: `sabCategoryFolder` / `nzbgetCategoryFolder` return null for a relative result |
+| no enabled usenet client, a different type, the job or its category unreadable or empty, the category's folder unreadable or unknown (`${...}` in NZBGet) | skip, info line says which and appends the error's message (query strings, `user:pass@` and `apikey=`/`password=`/`token=` values cut) |
+
+- Careful: unlink each verified imported file (audio records and the cover record with `verified: true`, mapped onto the guard's canonical path; a name like `...And Then.mp3` is inside, only `..` or `../x` is outside), then `rmdir` each folder they left empty, deepest first, up to and including the job folder; a non-empty folder stays (extras such as `.nfo` stay). Never sweeps above the job folder (the other app's category folder stays). Info `Category is not ReadMeABook's own: removed N imported file(s) from <folder>...`. The client's history archive still runs
+- Covers the admin switching the category back to `readmeabook` while a job sits in another app's category, and the usenet client removed, disabled or replaced before import
+- Folder comparison is in the client's own paths (unmapped; `src/lib/utils/client-path.ts`): separators unified, `path.posix.normalize` (`./` and `../` resolved), trailing `/` dropped, Windows drive paths case-insensitive; only when both are absolute
 
 **Same-file copies:** `copyFile` is a no-op when source and destination are the same file (`isSameFile`: realpath equal, or same dev + non-zero inode); the organizer skips audio and cover art already in place.
 
@@ -325,6 +400,8 @@ When user deletes and re-requests the same audiobook:
 - `placeFile` also serializes placements per target name (any extension) in-process: two organize jobs (queue concurrency 2) placing the same generic file name never overwrite each other; the second gets `identical`/`differs`.
 - Permissions (`applyFileMode` → `applied` / `refused` / `missing`): after a copy is published, `chmod(file_chmod)` is best-effort. mergerfs/NFS/FUSE/SMB often refuse it (EPERM, ENOTSUP, EACCES, …) though the write succeeded → placement stays `copied` with `PlaceResult.warning` (path, octal mode, code). ENOENT/ENOTDIR mean no file at the path → `failed`, never verified. Same for downloaded/cached cover art (missing = cover failed). No `chown` is done
 - Warnings collect in `OrganizationResult.permissionWarnings` / `EbookOrganizationResult.permissionWarnings` (never in `errors`); `reportImportStatus` logs one summary per job (`summarizePermissionWarnings`) and the request message gets `permissions could not be applied to <n> file(s)`
+
+**Ebook placement record (#497):** after a successful ebook organize, `recordEbookPlacement` (`src/lib/utils/ebook-placement.ts`, one call in `processEbookOrganization`) appends `{ path, size, sha256, placedAt }` of the placed target to `Request.placedEbookFiles`, only when placeFile returned `copied` (RMAB created the file; hash read from the placed bytes, after the Kindle fix). `identical`/`present`/`differs` add nothing (field becomes at least `[]`). Append-only, same path replaced by the newest entry; a NULL record on a request whose `completedAt` is already set (an earlier delivery with no record) starts with `{ earlierImport: 'unrecorded' }`; never fails the import (a hash or DB error is a warning and leaves the field as it was). The ebook request delete removes only these files ([request-deletion.md](../admin-features/request-deletion.md) D2).
 
 **Stale partials:** before placing, regular files in that one target folder matching the exact pattern are removed when they belong to this target name or are older than 24 h.
 
@@ -341,7 +418,7 @@ When user deletes and re-requests the same audiobook:
 | larger | `differs` |
 
 - `.mp4` / `.m4a` targets also match an existing `<name>.m4b` (Plex format coercion rename).
-- Tagged derivative (`<source>.tmp`): checked before it is placed: its audio duration must be within 1 s of the original's, both measured from the first audio stream's packets (`probeStreamDurationMs`; `format.duration` is an estimate for e.g. VBR MP3 without a Xing header). Otherwise (or on probe failure) the original is placed untagged (byte-checked) and the record carries `tagsDropped` (short reason, shown on the request). A derivative that fails or differs at placement falls back to the original (`tagsDropped` when the original was copied). After a failed derivative copy the fallback runs with `resumeInterrupted: false`: an existing target (the failed copy may have landed) is never replaced. If the target was not there before the tagged attempt, what is there now is RMAB's own unverified copy → `failed` (not `differs`); the reason keeps both parts (`Tagged copy failed (…); original not placed (…)`). The check runs on every import, torrents included: seeded-torrent cleanup removes the download later without import evidence, so the library copy must already be right. Tagging does not use `-xerror` (codec copy would turn benign timestamp warnings into lost tags).
+- Tagged derivative (this run's own copy, see Temp Names Per Run): checked before it is placed: its audio duration must be within 1 s of the original's, both measured from the first audio stream's packets (`probeStreamDurationMs`; `format.duration` is an estimate for e.g. VBR MP3 without a Xing header). Otherwise (or on probe failure) the original is placed untagged (byte-checked) and the record carries `tagsDropped` (short reason, shown on the request). Before that, the organizer's chapter guard drops a tagged copy whose chapter table changed (see Chapter Guard). A derivative that fails or differs at placement falls back to the original (`tagsDropped` when the original was copied). After a failed derivative copy the fallback runs with `resumeInterrupted: false`: an existing target (the failed copy may have landed) is never replaced. If the target was not there before the tagged attempt, what is there now is RMAB's own unverified copy → `failed` (not `differs`); the reason keeps both parts (`Tagged copy failed (…); original not placed (…)`). The check runs on every import, torrents included: seeded-torrent cleanup removes the download later without import evidence, so the library copy must already be right. Tagging does not use `-xerror` (codec copy would turn benign timestamp warnings into lost tags).
 - Chapter merge: inputs map to the merged target; verified only if the merged file holds all the chapters' audio, both measured from packets (`MergeResult.durationVerified`, `verifyMergedContent` in `merge-verification.ts`; see [chapter-merging.md](../features/chapter-merging.md)): codec copy → output packet count == sum of the chapters' (exact, no window); re-encode → content at most 1 s short (up to 1 s + 50 ms/chapter long); no timeline gap. Otherwise the merged file and all sources are kept. Fails the merge (`checkMergedOutput`) → files organized individually: a merged timeline with gaps or an end more than 1 s + 50 ms/chapter from its audio, or a re-encode more than 1 s short. Re-encodes rebuild timestamps from the sample count (`-af asetpts=N/SR/TB`) when every chapter decodes to the same rate/channels/layout/sample format: covers ADTS `.aac` and VBR MP3 without a Xing/VBRI header, whose container durations are estimates. Merges do not use `-xerror` (one bad frame must not drop the merge; `durationVerified` guards deletes).
 - Book row after an audio import: `filePath` = title folder, `fileFormat` = extension of the placed audio (most common one for multi-file), `filesHash` = `generateFilesHash` of this import's audio AFTER format coercion (`copied`/`identical`/`present`; `differs` targets, files the library already held, are excluded and never coerced). An all-`differs` import stores no hash, so an admin request delete keeps the folder ([request-deletion.md](../admin-features/request-deletion.md)); library matching then falls back to ASIN/title
 - Compare cost: same-size compares run only when a delete may follow (manual `cleanupSource`, or a download that cleanup would remove: `downloadCleanupKind` ≠ `none`; a failed lookup counts as may-follow), except for `.mp4`/`.m4a` targets, which are always compared (also against an existing same-size coerced `.m4b`) so coercion can tell this import's copy (`identical`) from another file; compares stop at the first differing chunk.
@@ -360,13 +437,33 @@ When user deletes and re-requests the same audiobook:
 | merge kept but not verified (audio missing or not measurable) | `merged file kept; sources kept` |
 | file permissions refused (appended to any of the above, or alone) | `permissions could not be applied to <n> file(s)` |
 | source folder not fully readable | `... source folder could not be fully read; source files kept` |
-| tagged file failed its length check or could not be saved (untagged original copied) | `the file was imported without metadata tags (<reasons>)` (one-file book), `1 file imported ...`, or `<n> of <m> files imported ...`; counted per library file (a merge is one), every distinct reason listed (`the length could not be checked`, `the tagged version had a different length`, `the tagged version could not be saved to the library`); appended with `; ` to any message above |
+| tagged file failed its length check or could not be saved (untagged original copied) | `the file was imported without metadata tags (<reasons>)` (one-file book), `1 file imported ...`, or `<n> of <m> files imported ...`; counted per library file (a merge is one), every distinct reason listed (`the length could not be checked`, `the tagged version had a different length`, `the tagged version could not be saved to the library`, `tagging changed the chapter table`); appended with `; ` to any message above |
 | ebook download that cleanup would remove (`downloadCleanupKind` = `indexer`) holds more ebook files than were imported; import itself complete | `download kept: it holds several ebook formats and only one was imported; remove it from the download client once you no longer need the others` (`several ebook files` when they share one extension) |
 | Kindle-fixed EPUB failed its read-back check (ebooks) | `Kindle fix could not be verified; original imported` (placed before any message above, joined with `; `) |
 
 - Kindle-fixed EPUB: the library gets the fixed copy only after it passes its read-back check (entries + CRCs + hashes); the original EPUB then counts as imported once that copy is placed (`copied`/`identical`). A copy that fails the check is never imported: the original is placed instead (its own byte-verified placement is the evidence) and the message is `Kindle fix could not be verified; original imported`.
 - EPUB folders: other files next to the ebook (cover, opf, extras) are not verified and go with the folder when it is removed.
 - Not covered here: seeded-torrent cleanup (`cleanup_seeded_torrents`) removes torrent data after seeding without import evidence, and library matching clears the partial-import message. Tracked separately.
+
+## Temp Names Per Run (#629)
+
+Two organize runs can read one download or merge one title at once (two editions of a book, two requests taking over one torrent). No run shares a temp name with another (`src/lib/utils/organize-run-temp.ts`):
+
+| Temp file | Name | Removed |
+|---|---|---|
+| Merge folder | `fs.mkdtemp(<TEMP_DIR>/merge-<jobId8>-)` (`jobId8`: job id cut to `[A-Za-z0-9]{1,8}`, else `run`); made only when a merge is about to start, after the disk check (`TEMP_DIR` itself is created and swept before the check) | `finally` of `organize()`: success, failed merge, or a throw after the merge |
+| Merged file | `<run folder>/<title>.m4b` (basename unchanged: it is the library name with rename off) | with the folder |
+| Merger lists, ASIN post-step partials | beside the merged file (`concat_<ts>.txt`, `chapters_<ts>.txt`, `.rmab-partial-*`) | with the folder |
+| Tagged copy of the merged file | `<run folder>/<title>.m4b.tmp` | with the folder |
+| Tagged copy of a download file | `.rmab-tag-<hash12(source name)>-<8 hex>.tmp` beside the source (stays on the download volume; hidden, not audio, ≤40 bytes; not `PARTIAL_FILE_PATTERN`) | after placement, by the organizer; whatever is left (a throw after tagging) in the same `finally` as the folder; failed ffmpeg run by the tagger |
+
+- `tagMultipleFiles(files, values, outputPaths, positions?)`: the organizer names every copy (`tagCopyPaths`); throws when `outputPaths` and `files` differ in length; `tagAudioFileMetadata` defaults to `${file}.tmp` only for direct callers
+- Tagged-copy removal (`removeTagCopies`, `finally`): only this run's paths, only a `.rmab-tag-*` name that lstat shows to be a regular file; one already gone is fine; never throws
+- Folder removal (`removeMergeRunDir`): only through the stored path, only if its parent is `TEMP_DIR` and its name matches `^merge-[A-Za-z0-9]{1,8}-[A-Za-z0-9]{6}$`, and lstat shows a real folder (else warn `Not removing <path>: not a real folder`, nothing read); unlinks the merged file, its `.tmp`, merger lists and partials when lstat shows a regular file; then non-recursive `rmdir`. An entry already gone (another cleanup) is skipped. Anything else (a symlink, an unknown file) stays with the folder: warn `Left merge temp folder <path>: it holds files a merge does not write`. A symlink or other non-file found in place of a run folder, temp file or tagged copy is refused (lstat just before use) and left with a warning; never touches `TEMP_DIR` or a sibling
+- Cut runs (crash, stop): before a merge's disk check (`prepareMergeTempDir`), `merge-*` folders in `TEMP_DIR` (real directories by lstat) whose own mtime and every entry's are over 24 h old are removed (info `Removed a merge temp folder left by an earlier run: <path>`). All or nothing: only when every entry is a regular file named like a merged file (`*.m4b`, `*.m4b.tmp`), a merger list or a partial; otherwise the folder stays exactly as it is, warned once per process (`Left merge temp folder <path>: it holds files a merge does not write`)
+- A tagged copy left by a killed process (crash, stop) stays beside the source until the download folder is removed: a rerun names a new copy and does not remove it. Naming a tagged copy removes copies of the same source name (same hash) only when they are over 24 h old
+- `TEMP_DIR` that cannot be created → "Chapter merging error: <msg>", files imported unmerged, no disk check
+- A folder that cannot be created → "Chapter merging error: <msg>", files imported unmerged (same as a failed merge)
 
 ## Interface
 
@@ -393,7 +490,7 @@ async function organize(
 - Collapse multiple spaces
 - Limit to 200 UTF-16 units per variable (and per renamed base name), cut between grapheme clusters (`capGraphemeUnits`); same for `FileOrganizer.sanitizePath` (merge temp name, source-aware folder prefixes)
 - Ebook source name (renaming off): 200 units for the whole name, but only the stem is cut, so the extension is kept; a name that fits is unchanged
-- Then every finished component ≤255 UTF-8 bytes (`src/lib/utils/path-component.ts`): `capPathComponents` on `substituteTemplate` output; `capFilenameBytes(stem, suffix)` for renamed files (` - N` + ext), the merge temp `.m4b` (4 bytes left for the tagger's `<name>.tmp` when tagging is on; `TAG_TEMP_SUFFIX`), source-aware names (only the folder prefix cut), ` (N)` dedup, ebook source names. Cut between grapheme clusters (an emoji sequence, flag or accented letter stays whole), trailing spaces/dots trimmed; a component that fits is unchanged
+- Then every finished component ≤255 UTF-8 bytes (`src/lib/utils/path-component.ts`): `capPathComponents` on `substituteTemplate` output; `capFilenameBytes(stem, suffix)` for renamed files (` - N` + ext), the merge temp `.m4b` (4 bytes left for the tagger's `<name>.m4b.tmp` when tagging is on; `TAG_TEMP_SUFFIX`), source-aware names (only the folder prefix cut), ` (N)` dedup, ebook source names. Cut between grapheme clusters (an emoji sequence, flag or accented letter stays whole), trailing spaces/dots trimmed; a component that fits is unchanged
 - Example: `Author: The <Best>! Book?` → `Author The Best! Book`
 
 ## Configuration
@@ -403,8 +500,9 @@ async function organize(
 - **Metadata tagging:** `metadata_tagging_enabled` (boolean, default: true)
 - **Chapter merging:** `chapter_merging_enabled` (boolean, default: false)
 - **Plex format coercion:** `plex_format_coercion_enabled` (boolean, default: true)
+- **File placement / OPF (Audiobookshelf only, #68):** `audiobook_file_placement` (`copy` default, `hardlink`, `hardlink_only`), `metadata_opf_enabled` (default false). A linked book is never tagged, merged or chmod-ed → [features/library-placement.md](../features/library-placement.md)
 - **Fallback:** `/media/audiobooks` if media_dir not configured
-- **Temp directory:** `/tmp/readmeabook` (or `TEMP_DIR` env var)
+- **Temp directory:** `/tmp/readmeabook` (or `TEMP_DIR` env var); each chapter merge runs in a `merge-*` folder of its own under it (see Temp Names Per Run)
 
 ## Fixed Issues ✅
 
@@ -425,6 +523,8 @@ async function organize(
 **14. ASIN never written into .m4b/.m4a; tagging dropped faststart (#208)** - ffmpeg's mp4 muxer silently dropped `-metadata ----:com.apple.iTunes:ASIN=…` (tagger and merger), so Audiobookshelf got no ASIN from RMAB imports (the default `{title} {asin}` folder has no `[ASIN]` brackets). The tagger also had no `+faststart`, so every tagged MP4 (merged ones included) ended moov last, undoing the merger's playback-delay fix. Fixed: MP4 Freeform Tags post-step (moov first, verified) as one organizer step on the file being placed, so the ASIN also survives a failed tagging pass after a merge; the tagger always uses `+faststart`
 **15. Long non-Latin titles failed the import with ENAMETOOLONG (#264)** - The 200-char cap counted characters, not bytes (Cyrillic 2, CJK 3, emoji 4 per char), and nothing capped a joined component (`{title} - {series}`). Fixed: final 255-byte cap per component (see Path Sanitization)
 **16. The 200-unit cap could split an emoji or drop an ebook's extension (#474)** - `.slice(0, 200)` (template and `FileOrganizer.sanitizePath`) cut UTF-16 code units, leaving half a surrogate pair or a broken joined emoji, and cut an ebook source name of 201+ characters through its extension. Fixed: cut between grapheme clusters; the ebook name cuts the stem only (see Path Sanitization)
+**17. Tagging damaged M4B chapter tables (#511)** - Since v1.2.4 (ffmpeg 9.0.2), the tagging remux of an MP4 with an embedded cover and chapters wrote zero-length chapters; the damaged tagged copy was placed, the import reported success, and cleanup later removed the good original. Guarded: a tagged copy whose chapter table differs from the source's is discarded and the original imported untagged, with a warning (see Chapter Guard). Fixed: root cause was FFmpeg 9's LCM movie timescale (4,410,000 with a cover at 22.05/44.1 kHz, so chapters over 487 s overflow; trailing long chapters also left a short chapter track behind an intact-looking table, which the guard missed). Both MP4 writers pass `-movie_timescale 1000` (see MP4 Movie Timescale). Files placed by v1.2.4-v1.2.12 are not repaired: delete the book's file and import it again (or re-download)
+**18. Two runs of one title shared temp files (#629)** - The merged file was `<TEMP_DIR>/<title>.m4b` and every tagged copy `<source>.tmp`, so two runs at once (two editions sharing one download, or two books with one title) wrote the same file: one run could place the other's tagged copy (wrong narrator/ASIN tags, durations matched so it verified) or lose its merge. A throw after a merge also leaked the merged file. Fixed: a merge folder and tagged-copy names of each run's own; the organizer's `finally` removes the run's merge folder and any of its tagged copies still beside the download, so a run that throws after tagging leaves none (see Temp Names Per Run). A copy left by a killed process stays beside the source until the download folder is removed
 
 ## Tech Stack
 

@@ -10,13 +10,28 @@ import { RMABLogger } from '../utils/logger';
 import {
   deleteBackendItem,
   deleteLibraryRecords,
+  describeKept,
   type LibraryFilesOutcome,
   removeAudiobookFolder,
   removeEbookFiles,
 } from './request-delete-files';
 import { cleanUpRequestDownload, emptyDownloadCleanupCounts } from './request-delete-download';
+import { clearRemovedEbookFolder, findChildRequests, keepDeliveredChildren, type ChildRequests } from './request-delete-children';
+import type { KeptFile } from '../utils/book-folder-delete';
+import { BEING_IMPORTED_WHERE, deleteTouchesLibrary } from '../utils/delete-touches-library';
+import { refreshDiscordRequestCards } from './discord/discord-runtime';
+import { audioGoneAfterDelete, deleteAccessRequestRow, isRowOnlyDelete } from './request-delete-access';
+import { afterLibraryRemovalData } from '../processors/library-removal';
 
 const logger = RMABLogger.create('RequestDelete');
+
+export interface DeleteRequestOptions {
+  /**
+   * Bulk delete (#212): refuse, changing nothing (error 'InLibrary'), when the request's
+   * book is in the library or being imported (deleteTouchesLibrary on this call's own load)
+   */
+  refuseInLibrary?: boolean;
+}
 
 export interface DeleteRequestResult {
   success: boolean;
@@ -27,7 +42,13 @@ export interface DeleteRequestResult {
   torrentsKeptUnlimited: number;
   /** Set when library files were kept (the guard refused, or the removal failed): why. */
   filesKeptReason?: string;
-  /** Torrents left in the client because another active request still uses them. */
+  /**
+   * Set when an audiobook delete removed the audio but the book folder stays (#526):
+   * what it still holds and why (first 20, `more` for the rest); `error` when the
+   * emptied folder itself could not be removed (e.g. `could not be removed (EBUSY)`).
+   */
+  folderKept?: { folder: string; files: KeptFile[]; more: number; error?: string };
+  /** Torrents left in the client because another request still keeps them (shared-torrent rule). */
   torrentsKeptShared: number;
   /** Torrents left in the client because RMAB did not add them (it never removes those). */
   torrentsKeptNotOwned: number;
@@ -46,24 +67,48 @@ export interface DeleteRequestResult {
  *      so or can't tell) is left exactly as it is: never removed, never changed
  *    - If both limits are 0 (or no indexer config): keep seeding forever, no monitoring
  *    - If incomplete download, or every set limit met: delete torrent + files,
- *      unless another active request still uses the torrent
+ *      unless another request still keeps the torrent (shared-torrent rule)
  *    - Otherwise: keep in the client for the cleanup job
- * 3. Delete the stored title folder, only when the library delete guard allows it
+ * 3. Remove what the import placed in the stored folder (its audio; cover and junk
+ *    only when nothing else is left; the folder only when empty, #526), only when the
+ *    library delete guard allows it; folderKept lists what stayed
  * 4. If RMAB removed it: delete the backend item (ABS without files, Plex only
  *    when its files were inside the folder), plex_library records, linkage and
- *    stored paths. If files were kept: none of that, and filesKeptReason says why
- * 5. Soft delete child ebook requests (linked, or parentless on the same book)
- * 6. Soft delete request (set deletedAt, deletedBy)
+ *    stored paths (a delivered ebook request that stays: its ebook's folder and
+ *    format). If files were kept: none of that, and filesKeptReason says why
+ * 5. Child ebook requests (linked, or parentless on the same book): undelivered ones
+ *    are soft-deleted; delivered ones stay, unlinked (parentRequestId null)
+ * 6. Soft delete request (set deletedAt, deletedBy); its Discord cards (and those of the child
+ *    requests deleted with it) show it removed, in the background (bot running only, never awaited)
  *
  * Logic (ebook requests):
  * 1. Check if request exists and is not already deleted
- * 2. Delete ebook files only, when the guard allows it (leave audiobook files intact)
+ * 2. Delete only the ebook files this request's imports recorded (Request.placedEbookFiles),
+ *    each still unchanged and in a folder the guard allows (audiobook files never touched).
+ *    No record: nothing removed (filesKeptReason says why for a delivered request).
+ *    A folder left with nothing but junk goes; the book's stored path is cleared if it was that folder
  * 3. Soft delete request (set deletedAt, deletedBy)
  * Note: No backend library deletion or audiobook linkage clearing for ebooks
+ *
+ * With `refuseInLibrary` (bulk delete): right after step 1, a request whose book is in the
+ * library or being imported (deleteTouchesLibrary) is refused with error 'InLibrary', nothing changed;
+ * one that passes leaves the plex_library rows (deleteLibraryRecords) as they are.
+ * An audiobook access request (#624), whatever its history: after that check, its row only (request-delete-access).
+ * When an approval cleared its flag after the load, the delete loads it again and deletes it as what it is now
  */
 export async function deleteRequest(
   requestId: string,
-  adminUserId: string
+  adminUserId: string,
+  options: DeleteRequestOptions = {}
+): Promise<DeleteRequestResult> {
+  return deleteRequestOnce(requestId, adminUserId, options, true);
+}
+
+async function deleteRequestOnce(
+  requestId: string,
+  adminUserId: string,
+  options: DeleteRequestOptions,
+  mayReload: boolean
 ): Promise<DeleteRequestResult> {
   try {
     // 1. Find request (only active, non-deleted)
@@ -97,6 +142,7 @@ export async function deleteRequest(
           take: 1,
         },
       },
+      omit: { accessRequest: false },
     });
 
     // Determine request type (default to audiobook for backward compatibility)
@@ -117,6 +163,36 @@ export async function deleteRequest(
       };
     }
 
+    // Bulk delete: decided on this load, before any side effect
+    if (options.refuseInLibrary) {
+      const importing = await prisma.request.count({ where: { audiobookId: request.audiobookId, ...BEING_IMPORTED_WHERE } });
+      const row = { type: requestType, status: request.status, completedAt: request.completedAt, placedEbookFiles: request.placedEbookFiles, audiobook: request.audiobook };
+      if (deleteTouchesLibrary(row, importing > 0)) {
+        logger.info(`Request ${requestId} not deleted (bulk delete): its book is in the library or being imported`);
+        return {
+          success: false,
+          message: 'Not deleted: the book is in your library or being imported',
+          filesDeleted: false,
+          torrentsRemoved: 0,
+          torrentsKeptSeeding: 0,
+          torrentsKeptUnlimited: 0,
+          torrentsKeptShared: 0,
+          torrentsKeptNotOwned: 0,
+          error: 'InLibrary',
+        };
+      }
+    }
+
+    // An access request owns no file, whatever its history: its row only (#624)
+    if (isRowOnlyDelete(request, isEbook)) {
+      const rowOnly = await deleteAccessRequestRow(requestId, adminUserId);
+      if (rowOnly) return rowOnly;
+      // Not an active access request any more (an approval claimed it after the load): load it again, once
+      if (!mayReload) throw new Error('the request changed while it was being deleted; nothing was deleted');
+      logger.info(`Request ${requestId} is no longer an access request; deleting it as it is now`);
+      return await deleteRequestOnce(requestId, adminUserId, options, false);
+    }
+
     // 2. Handle downloads & seeding (skip for ebooks - they use direct HTTP downloads)
     const downloadHistory = request.downloadHistory[0];
     const skipTorrentHandling = isEbook; // Ebooks use direct downloads, not torrents/NZBs
@@ -127,20 +203,36 @@ export async function deleteRequest(
 
     // 3. Library files, behind the library delete guard
     // Audiobooks: the stored folder, only when it provably holds this import
-    // Ebooks: ebook files in it (leave audiobook files intact), never a shared-folder sweep
+    // Ebooks: only the ebook files this request's imports placed (#497), never a folder sweep
     const book = request.audiobook;
     let filesDeleted = false;
     let filesKeptReason: string | undefined;
     let outcome: LibraryFilesOutcome | null = null;
+    let children: ChildRequests = { delivered: [], undelivered: [], survivorFolder: null };
     if (isEbook) {
-      const ebook = await removeEbookFiles(book);
+      const ebook = await removeEbookFiles(book, request);
       filesDeleted = ebook.deleted > 0;
       filesKeptReason = ebook.keptReason;
+      await clearRemovedEbookFolder(book, ebook.removedFolders ?? []);
     } else {
       outcome = await removeAudiobookFolder(book);
       filesDeleted = outcome.kind === 'removed';
       if (outcome.kind === 'kept') filesKeptReason = outcome.reason;
+      children = await findChildRequests(requestId, book.id);
     }
+    const kept = outcome?.kind === 'removed' && outcome.kept?.length ? outcome.kept : null;
+    const folderError = outcome?.kind === 'removed' ? outcome.folderError : undefined;
+    const folderKept = (kept || folderError) && outcome && outcome.kind === 'removed'
+      ? {
+        folder: outcome.folder,
+        files: (kept ?? []).slice(0, 20),
+        more: Math.max(0, (kept?.length ?? 0) - 20),
+        ...(folderError && { error: folderError }),
+      }
+      : undefined;
+    // A delivered ebook request that stays: the book keeps its ebook's folder and format (as an ebook import leaves it)
+    const survivor = children.survivorFolder;
+    const storedPath = { filePath: survivor?.folder ?? null, filesHash: null, fileFormat: survivor?.format ?? null };
 
     // 4. Backend item, plex_library records and availability (audiobooks only).
     // When files were kept, the library stays exactly as it is: no backend
@@ -150,7 +242,7 @@ export async function deleteRequest(
       // Only the stored path is cleared; backend item, records and status stay.
       await prisma.audiobook.update({
         where: { id: book.id },
-        data: { filePath: null, filesHash: null, fileFormat: null, updatedAt: new Date() },
+        data: { ...storedPath, updatedAt: new Date() },
       });
     } else if (outcome && outcome.kind !== 'kept') {
       try {
@@ -161,20 +253,32 @@ export async function deleteRequest(
         if (outcome.kind === 'removed' || outcome.kind === 'gone') {
           await deleteBackendItem(book, outcome, backendMode, configService);
         }
-        await deleteLibraryRecords(book);
+        // Bulk delete leaves the library index alone: the book can be in the library by another route
+        if (!options.refuseInLibrary) await deleteLibraryRecords(book);
 
         // Reset to requested, clear the library linkage and the (now removed) stored folder
-        await prisma.audiobook.update({
+        const reset = prisma.audiobook.update({
           where: { id: book.id },
           data: {
             status: 'requested',
             updatedAt: new Date(),
             ...(backendMode === 'audiobookshelf' ? { absItemId: null } : { plexGuid: null }),
-            filePath: null,
-            filesHash: null,
-            fileFormat: null,
+            ...storedPath,
           },
         });
+        if (options.refuseInLibrary) {
+          await reset;
+        } else {
+          // The library copy is gone: the book's granted access requests (#624) move on in the same
+          // transaction, as the scan's removal sweep moves a request whose library item vanished
+          await prisma.$transaction([
+            reset,
+            prisma.request.updateMany({
+              where: { audiobookId: book.id, type: 'audiobook', status: 'available', accessRequest: true, deletedAt: null },
+              data: afterLibraryRemovalData(audioGoneAfterDelete(outcome)),
+            }),
+          ]);
+        }
         logger.info(`Cleared availability status for audiobook ${book.id}`);
       } catch (error) {
         logger.error(`Error clearing audiobook status`, {
@@ -188,39 +292,8 @@ export async function deleteRequest(
       logger.warn(`Files kept for request ${requestId}: ${filesKeptReason}; backend item and library records left as they are`);
     }
 
-    // 5. Delete child requests: ebook requests linked to this audiobook request,
-    // and ebook requests with no parent on the same book row
-    if (!isEbook) {
-      try {
-        const childWhere = {
-          deletedAt: null,
-          OR: [
-            { parentRequestId: requestId },
-            { type: 'ebook', parentRequestId: null, audiobookId: book.id },
-          ],
-        };
-        const childRequests = await prisma.request.findMany({
-          where: childWhere,
-          select: { id: true, type: true },
-        });
-
-        if (childRequests.length > 0) {
-          logger.info(`Found ${childRequests.length} child request(s) to delete`);
-          await prisma.request.updateMany({
-            where: { id: { in: childRequests.map((c) => c.id) } },
-            data: { deletedAt: new Date(), deletedBy: adminUserId },
-          });
-          logger.info(`Soft-deleted ${childRequests.length} child request(s)`);
-        }
-      } catch (error) {
-        logger.error(
-          `Error deleting child requests for ${requestId}`,
-          { error: error instanceof Error ? error.message : String(error) }
-        );
-        // Continue with parent deletion even if child deletion fails
-      }
-    }
-
+    // 5. Child ebook requests: undelivered ones go with this request; delivered ones stay, unlinked
+    if (!isEbook) await keepDeliveredChildren(children, adminUserId);
 
     // 6. Soft delete request
     await prisma.request.update({
@@ -234,6 +307,7 @@ export async function deleteRequest(
     logger.info(
       `Request ${requestId} soft-deleted by admin ${adminUserId}`
     );
+    for (const id of [requestId, ...children.undelivered]) refreshDiscordRequestCards(id);
 
     return {
       success: true,
@@ -241,9 +315,14 @@ export async function deleteRequest(
         ? `Request deleted; files kept: ${filesKeptReason}`
         : outcome?.kind === 'stale'
           ? 'Request deleted; its stored folder no longer exists outside the current media library, nothing was removed'
-          : 'Request deleted successfully',
+          : kept
+            ? `Request deleted; the book folder stays because it still holds: ${describeKept(kept)}`
+            : folderError
+              ? `Request deleted; the emptied book folder ${folderError}`
+              : 'Request deleted successfully',
       filesDeleted,
       ...(filesKeptReason && { filesKeptReason }),
+      ...(folderKept && { folderKept }),
       ...downloadCounts,
     };
   } catch (error) {

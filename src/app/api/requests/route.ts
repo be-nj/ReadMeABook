@@ -12,6 +12,10 @@ import { RMABLogger } from '@/lib/utils/logger';
 import { createRequestForUser } from '@/lib/services/request-creator.service';
 import { COMPLETED_STATUSES } from '@/lib/constants/request-statuses';
 import { readJsonBody } from '@/lib/utils/request-body';
+import { hidePlacementRecord } from '@/lib/services/request-detail-query';
+import { stripProwlarrKeyFromResults } from '@/lib/services/download-selection-guard';
+import { withLibraryDisplayAll } from '@/lib/services/library/library-display';
+import { isExplicitMarkOn } from '@/lib/services/audiobookshelf/explicit-flag';
 
 const logger = RMABLogger.create('API.Requests');
 
@@ -32,6 +36,8 @@ const CreateRequestSchema = z.object({
   shelfLibraryId: z.string().optional(),
   /** Admin-only: force an override even when it downgrades the audience. */
   forceShelfOverride: z.boolean().optional(),
+  /** Mark the request Explicit (#542): Audiobookshelf mode flags the book when it arrives; ignored while the setting is off */
+  explicit: z.boolean().optional(),
 });
 
 /**
@@ -51,7 +57,7 @@ export async function POST(request: NextRequest) {
       const bodyResult = await readJsonBody(req);
       if (!bodyResult.ok) return bodyResult.response;
       const body = bodyResult.data;
-      const { audiobook, shelfLibraryId, forceShelfOverride } = CreateRequestSchema.parse(body);
+      const { audiobook, shelfLibraryId, forceShelfOverride, explicit } = CreateRequestSchema.parse(body);
 
       const skipAutoSearch = req.nextUrl.searchParams.get('skipAutoSearch') === 'true';
       // Forcing an audience downgrade is admin-only; ignore the flag otherwise.
@@ -65,7 +71,13 @@ export async function POST(request: NextRequest) {
         description: audiobook.description,
         coverArtUrl: audiobook.coverArtUrl,
         region: audiobook.region,
-      }, { skipAutoSearch, bypassIgnore: true, shelfLibraryId, forceShelfOverride: forceShelfOverride === true && isAdmin });
+      }, {
+        skipAutoSearch,
+        bypassIgnore: true,
+        shelfLibraryId,
+        forceShelfOverride: forceShelfOverride === true && isAdmin,
+        explicit: explicit === true && (await isExplicitMarkOn()),
+      });
 
       if (!result.success) {
         const statusMap: Record<string, { error: string; status: number }> = {
@@ -75,6 +87,7 @@ export async function POST(request: NextRequest) {
           user_not_found: { error: 'UserNotFound', status: 404 },
           ignored: { error: 'Ignored', status: 409 },
           unsafe_audience_override: { error: 'UnsafeAudienceOverride', status: 409 },
+          access_unavailable: { error: 'AccessUnavailable', status: 409 },
         };
         const mapped = statusMap[result.reason] || { error: 'RequestError', status: 500 };
         return NextResponse.json(
@@ -85,7 +98,7 @@ export async function POST(request: NextRequest) {
 
       return NextResponse.json({
         success: true,
-        request: result.request,
+        request: hidePlacementRecord(result.request),
       }, { status: 201 });
     } catch (error) {
       logger.error('Failed to create request', { error: errorForLog(error) });
@@ -181,11 +194,12 @@ export async function GET(request: NextRequest) {
       const requests = await prisma.request.findMany({
         where,
         include: {
-          audiobook: true,
+          audiobook: { omit: { libraryAsin: false } }, // read by the library overlay (#325a)
           user: {
             select: { id: true, plexUsername: true },
           },
         },
+        omit: { accessRequest: false }, // #624: sent only when true
         orderBy: { createdAt: 'desc' },
         take: limit + 1, // fetch one extra to determine if there's a next page
         ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
@@ -195,14 +209,28 @@ export async function GET(request: NextRequest) {
       const page = hasNextPage ? requests.slice(0, limit) : requests;
       const nextCursor = hasNextPage ? page[page.length - 1].id : null;
 
-      const enriched = page.map(r => {
+      // A followed audiobook request shows the linked library item (#325a); one query per page
+      const shown = (await withLibraryDisplayAll(page)).map(r => {
         const isCompleted = COMPLETED_STATUSES.includes(r.status as typeof COMPLETED_STATUSES[number]);
         const downloadAvailable = isCompleted && !!r.audiobook?.filePath;
         const audiobook = r.audiobook ? { ...r.audiobook, filePath: undefined } : r.audiobook;
         // Stored release picks are internal (they can carry source credentials); admins only
         const selectedTorrent = isAdmin ? r.selectedTorrent : undefined;
-        return { ...r, selectedTorrent, audiobook, downloadAvailable };
+        // The ebook placement record (absolute library paths, #497) is for the request delete only;
+        // the approval record (#232) and the Discord message references are server-side only
+        return {
+          ...r,
+          selectedTorrent,
+          audiobook,
+          downloadAvailable,
+          placedEbookFiles: undefined,
+          approvalBypassedBy: undefined,
+          discordCards: undefined,
+          accessRequest: r.accessRequest ? true : undefined,
+        };
       });
+      // An admin's page carries stored picks: they go out without the indexer key
+      const enriched = isAdmin ? await stripProwlarrKeyFromResults(shown) : shown;
 
       // ── Accurate counts per group (always scoped to ownership/type filter) ──
       const countWhere = { ...baseWhere };

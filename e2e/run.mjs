@@ -29,6 +29,10 @@ import {
 } from './lib/runner.mjs';
 import { fetchAndLoad } from './lib/fetch-image.mjs';
 import { startExecBridge } from './lib/exec-bridge.mjs';
+import { stopFlow } from './lib/stop-flow.mjs';
+import { stopHeadline } from './lib/stop-clock.mjs';
+import { downgradeFlow } from './lib/downgrade-flow.mjs';
+import { phaseResult, readReport } from './lib/phase-result.mjs';
 
 const RELEASE_REPO = 'ghcr.io/kikootwo/readmeabook';
 const UNIT_TIMEOUT_MS = 30 * 60_000;
@@ -131,8 +135,9 @@ async function obtainImages(ctx) {
   return image;
 }
 
-async function upgradeFlow(ctx, image) {
-  const oldRef = `${RELEASE_REPO}:${ctx.opts['upgrade-from'].replace(/^v/, '')}`;
+/** A published release image (`1.2.3` or `v1.2.3`): local, else pulled, else fetched over the registry API. */
+async function ensureReleaseImage(ctx, tag) {
+  const oldRef = `${RELEASE_REPO}:${tag.replace(/^v/, '')}`;
   if (!imageExists(oldRef)) {
     if (run('docker', ['pull', oldRef], { allowFail: true }) !== 0) {
       ctx.warn(`docker pull ${oldRef} failed; fetching it over the registry API (digest-verified)`);
@@ -144,7 +149,12 @@ async function upgradeFlow(ctx, image) {
     }
     ctx.pulled.push(oldRef);
   }
-  ctx.sizeRefs.push(oldRef);
+  if (!ctx.sizeRefs.includes(oldRef)) ctx.sizeRefs.push(oldRef);
+  return oldRef;
+}
+
+async function upgradeFlow(ctx, image) {
+  const oldRef = await ensureReleaseImage(ctx, ctx.opts['upgrade-from']);
   ctx.summary.upgradeFrom = oldRef;
   // --upgrade-specs replaces upgrade.spec.ts in both phases (each spec reads E2E_PHASE).
   const specs = ctx.opts['upgrade-specs'] ? ctx.opts['upgrade-specs'].split(',').map((s) => s.trim()).filter(Boolean) : ['upgrade.spec.ts'];
@@ -161,13 +171,17 @@ async function upgradeFlow(ctx, image) {
   // Phase 2: branch image on the same volumes.
   up(ctx, image, { generatedSecrets: true });
   const beforeFile = path.join(ctx.evidence, 'upgrade', 'before.json'); // written by upgrade.spec.ts
-  const statuses = fs.existsSync(beforeFile) ? JSON.parse(fs.readFileSync(beforeFile, 'utf8')).statuses : {};
-  status = await playwright(ctx, specs, 'upgrade-verify', { E2E_UPGRADE_BEFORE: JSON.stringify({ statuses }) });
+  const seeded = fs.existsSync(beforeFile) ? JSON.parse(fs.readFileSync(beforeFile, 'utf8')) : {};
+  // statuses: kept statuses; shown: what each request card showed (#325a)
+  status = await playwright(ctx, specs, 'upgrade-verify', { E2E_UPGRADE_BEFORE: JSON.stringify({ statuses: seeded.statuses ?? {}, shown: seeded.shown ?? {} }) });
   const after = tableRowCounts(ctx);
   fs.writeFileSync(path.join(ctx.evidence, 'upgrade', 'after-counts.json'), JSON.stringify(after, null, 2));
   const problems = compareUpgradeCounts(before, after);
   ctx.summary.upgradeRowCounts = problems.length ? { ok: false, problems } : { ok: true };
-  return problems.length ? 1 : status;
+  if (problems.length || status !== 0 || !ctx.opts['downgrade-to']) return problems.length ? 1 : status;
+  // --downgrade-to: the release image again on these volumes (phase downgrade), then the branch (reupgrade).
+  const releaseRef = await ensureReleaseImage(ctx, ctx.opts['downgrade-to']);
+  return downgradeFlow(ctx, image, { up, playwright, saveLogs, specs, releaseRef });
 }
 
 async function finish(ctx, status) {
@@ -215,6 +229,7 @@ async function stackOrPreview(opts) {
       ctx.summary.execBridge = `on (127.0.0.1:${ctx.bridge.port})`;
     } else ctx.summary.execBridge = 'off (tainted)';
     if (opts['upgrade-from']) status = await upgradeFlow(ctx, image);
+    else if (opts['stop-specs']) status = await stopFlow(ctx, image, { up, playwright, saveLogs });
     else {
       const specs = opts.command === 'preview' ? ['preview-seed.spec.ts'] : opts.specs.split(',').map((s) => s.trim()).filter(Boolean);
       // --isolate-specs: one fresh stack (down -v, up) per spec filter, same images, one runner phase each.
@@ -228,7 +243,11 @@ async function stackOrPreview(opts) {
         up(ctx, image);
         const phase = opts.command === 'preview' ? 'preview' : `stack${tag}`;
         const result = await playwright(ctx, group, phase);
-        ctx.summary.specResults[group.join(',')] = result === 0 ? 'pass' : 'fail';
+        const report = readReport(path.join(evidence, `results-${phase}.json`));
+        if (result === 0 && !report) ctx.warn(`no results-${phase}.json: skipped specs cannot be told apart from passes`);
+        const outcome = phaseResult(result, report);
+        ctx.summary.specResults[group.join(',')] = outcome.result;
+        if (outcome.skipped.length) (ctx.summary.skippedSpecs ??= []).push(...outcome.skipped);
         if (groups.length > 1) ctx.priorLogs.push(saveLogs(ctx, `compose${tag}.log`));
         status = Math.max(status, result);
       }
@@ -264,7 +283,9 @@ async function stackOrPreview(opts) {
     if (interrupted) status = 130;
     Object.assign(ctx.summary, { status, finishedAt: new Date().toISOString(), dfAfterGB: df.total.toFixed(1), removedImages: opts.command === 'preview' ? [] : [...ctx.created, ...ctx.pulled] });
     fs.writeFileSync(path.join(evidence, 'summary.json'), `${JSON.stringify(ctx.summary, null, 2)}\n`);
-    log(`${status === 0 ? 'PASS' : 'FAIL'} (exit ${status}) — evidence: ${evidence}`);
+    const skipped = ctx.summary.skippedSpecs ?? [];
+    const headline = status !== 0 ? 'FAIL' : skipped.length ? `SKIPPED (did not run: ${skipped.join(', ')})` : 'PASS';
+    log(`${stopHeadline(headline, ctx.summary.stopDiscards)} (exit ${status}) — evidence: ${evidence}`);
     untrap();
   }
   return status;

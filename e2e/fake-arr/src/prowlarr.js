@@ -65,7 +65,7 @@ function toProwlarrResult(state, release) {
   return result;
 }
 
-function matchesQuery(release, query) {
+export function matchesQuery(release, query) {
   if (release.alwaysMatch) return true;
   const words = String(query || '')
     .toLowerCase()
@@ -187,7 +187,7 @@ export function handleProwlarr(state, req, res, url) {
   if (rss && req.method === 'GET') {
     if (!keyOk) return sendJson(res, 401, { error: 'invalid api key' });
     const indexerId = Number(rss[1]);
-    const releases = [...state.releases.values()].filter((r) => r.indexerId === indexerId && !r.hideFromRss);
+    const releases = [...state.releases.values()].filter((r) => r.indexerId === indexerId && !r.hideFromRss && !r.unlisted);
     res.writeHead(200, { 'Content-Type': 'application/rss+xml; charset=utf-8' });
     return res.end(rssXml(state, releases));
   }
@@ -204,12 +204,17 @@ export function handleProwlarr(state, req, res, url) {
       const status = nextStatus(scenario.search?.statuses, scenario.searchCalls - 1);
       if (status !== 200) return sendJson(res, status, { error: `scenario status ${status}` });
       const query = url.searchParams.get('query');
+      // search.queryStatuses [{contains, status}]: a query holding `contains` (case-insensitive) gets `status` (#522)
+      const byQuery = (scenario.search?.queryStatuses || []).find((r) => String(query || '').toLowerCase().includes(String(r.contains).toLowerCase()));
+      if (byQuery) return sendJson(res, byQuery.status, { error: `scenario query status ${byQuery.status}` });
       const type = url.searchParams.get('type') || 'search';
       if (!SEARCH_TYPES.has(type)) return sendJson(res, 400, { error: `unsupported search type ${type}` });
       const indexerIds = url.searchParams.getAll('indexerIds').map(Number);
       const categories = url.searchParams.getAll('categories').map(Number).filter(Number.isFinite);
       const limit = Number(url.searchParams.get('limit'));
+      // `unlisted: true`: the fake clients know the release, but no search or RSS ever returns it (#290)
       let results = [...state.releases.values()]
+        .filter((r) => !r.unlisted)
         .filter((r) => indexerIds.length === 0 || indexerIds.includes(r.indexerId))
         .filter((r) => categories.length === 0 || r.categories.some((c) => categories.includes(c)))
         .filter((r) => matchesQuery(r, query))

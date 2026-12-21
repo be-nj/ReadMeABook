@@ -3,6 +3,10 @@
  * Documentation: documentation/settings-pages.md
  */
 
+import type { RequesterTagWarnings } from '@/lib/services/audiobookshelf/requester-tag-users';
+import type { FilePlacement, LinkFallbackNote } from '@/lib/utils/library-placement';
+import type { IndexerServerType } from '@/lib/utils/indexer-server-type';
+
 /**
  * Main settings object structure
  */
@@ -11,6 +15,8 @@ export interface Settings {
   hasLocalUsers: boolean;
   hasLocalAdmins: boolean;
   audibleRegion: string;
+  /** Admin Audible language filter (audible.language_filter) */
+  audibleLanguageFilter: boolean;
   plex: PlexSettings;
   audiobookshelf: AudiobookshelfSettings;
   oidc: OIDCSettings;
@@ -64,7 +70,15 @@ export interface AudiobookshelfSettings {
   libraryIds: string[];
   /** Legacy single-library id mirror (= primary/first shelf's library). */
   libraryId: string;
+  /** Library scanned after an ebook import; empty scans the audiobook library */
+  ebookLibraryId: string;
   triggerScanAfterImport: boolean;
+  /** Tag delivered items with req:<username> (audiobookshelf.tag_requester, #232) */
+  tagRequester: boolean;
+  /** Show the Explicit mark on requests (audiobookshelf.explicit_mark_enabled, #542; off by default) */
+  explicitMarkEnabled: boolean;
+  /** Read-only, from the settings GET: names that share, lack or overlap a tag */
+  requesterTagWarnings?: RequesterTagWarnings;
 }
 
 /**
@@ -100,6 +114,10 @@ export interface RegistrationSettings {
 export interface ProwlarrSettings {
   url: string;
   apiKey: string;
+  /** Saved server type, from the settings GET (absent reads as Prowlarr) */
+  serverType?: IndexerServerType;
+  /** Client only: the last test found the other type, so the save asks the server to probe again */
+  redetect?: boolean;
 }
 
 /**
@@ -144,6 +162,12 @@ export interface PathsSettings {
   fileRenameTemplate?: string;
   fileChmod?: string;
   dirChmod?: string;
+  /** Audiobookshelf only: copy, hardlink (copy if not possible) or hardlink_only. */
+  filePlacement?: FilePlacement;
+  /** Audiobookshelf only: write metadata.opf (tagging off). */
+  metadataOpfEnabled?: boolean;
+  /** Read-only: the last book copied because a hard link was not possible. */
+  linkFallbackLast?: LinkFallbackNote | null;
 }
 
 /**
@@ -289,4 +313,4 @@ export interface BookDateModel {
 /**
  * Tab identifier type
  */
-export type SettingsTab = 'library' | 'auth' | 'prowlarr' | 'download' | 'paths' | 'ebook' | 'bookdate' | 'notifications' | 'api';
+export type SettingsTab = 'library' | 'auth' | 'prowlarr' | 'download' | 'paths' | 'ebook' | 'bookdate' | 'notifications' | 'discord' | 'api';

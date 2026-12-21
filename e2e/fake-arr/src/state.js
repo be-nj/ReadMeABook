@@ -24,12 +24,16 @@ export function loadConfig(env = process.env) {
     trackerHost: env.TRACKER_HOST || 'tracker.e2e',
     ports: {
       prowlarr: Number(env.PROWLARR_PORT || 9696),
+      // Newznab server (one indexer) in place of Prowlarr, see newznab.js
+      newznab: Number(env.NEWZNAB_PORT || 9595),
       tracker: Number(env.TRACKER_PORT || 9797),
       qbit: Number(env.QBIT_PORT || 8081),
       sab: Number(env.SAB_PORT || 8085),
       plex: Number(env.PLEX_PORT || 32400),
       metadata: Number(env.METADATA_PORT || 9898),
       control: Number(env.CONTROL_PORT || 9999),
+      // TLS sinkhole for the Discord hosts (raw TCP, see sinkhole.js)
+      sinkhole: Number(env.SINKHOLE_PORT || 443),
     },
     defaultScenario: env.SCENARIO || 'smoke',
     // Required for every /__control call except /health. run.mjs generates one per run; RMAB never gets it.
@@ -55,9 +59,11 @@ export class State {
     this.qbitCategories = {};
     this.qbitSessions = new Set();
     this.sabCategories = {};
+    this.seededCategories = []; // { client, name } added by POST /__control/categories; /reset removes them
     this.sabPaused = false;
     this.plexRefreshes = 0;
     this.plexSeen = new Map(); // ratingKey -> album last seen on disk (with its audio files), like Plex's database
+    this.metadataTags = new Map(); // ASIN -> tag genres the fake Audnexus returns (POST /__control/metadata-tags, #232)
     this.resetScenario();
   }
 
@@ -67,6 +73,7 @@ export class State {
    */
   resetScenario() {
     this.scenario = null;
+    this.qbitFaults = new Map(); // qBit route -> { status, remaining } (POST /__control/qbit-fault)
     this.releases = new Map(); // id -> release (with derived torrent/nzb data)
     this.byHash = new Map(); // infoHash -> release id
   }

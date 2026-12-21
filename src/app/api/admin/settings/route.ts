@@ -9,6 +9,11 @@ import { prisma } from '@/lib/db';
 import { RMABLogger } from '@/lib/utils/logger';
 import { AUDIBLE_REGIONS } from '@/lib/types/audible';
 import { normalizeShelfRegions } from '@/lib/utils/shelf-regions';
+import { REQUESTER_TAG_SETTING_KEY } from '@/lib/constants/requester-tags';
+import { EXPLICIT_MARK_SETTING_KEY } from '@/lib/constants/explicit-mark';
+import { INDEXER_SERVER_TYPE_KEY, parseServerType } from '@/lib/utils/indexer-server-type';
+import { loadRequesterTagWarnings } from '@/lib/services/audiobookshelf/requester-tag-users';
+import { FILE_PLACEMENT_KEY, LINK_FALLBACK_KEY, METADATA_OPF_KEY, parseFilePlacement, parseLinkFallbackNote } from '@/lib/utils/library-placement';
 
 /** Language implied by an Audible region (region → language is 1:1), or ''. */
 function languageForRegion(region: string): string {
@@ -140,6 +145,7 @@ export async function GET(request: NextRequest) {
       hasLocalUsers,
       hasLocalAdmins,
       audibleRegion: configMap.get('audible.region') || 'us',
+      audibleLanguageFilter: configMap.get('audible.language_filter') === 'true',
       plex: {
         url: configMap.get('plex_url') || '',
         token: maskValue('token', configMap.get('plex_token')),
@@ -155,7 +161,13 @@ export async function GET(request: NextRequest) {
           configMap.get('audiobookshelf.library_id')
         ),
         libraryId: configMap.get('audiobookshelf.library_id') || '',
+        ebookLibraryId: configMap.get('audiobookshelf.ebook_library_id') || '',
         triggerScanAfterImport: configMap.get('audiobookshelf.trigger_scan_after_import') === 'true',
+        tagRequester: configMap.get(REQUESTER_TAG_SETTING_KEY) === 'true',
+        // Computed whether or not tagging is on, so the box shows as soon as it is ticked (#232)
+        requesterTagWarnings: await loadRequesterTagWarnings(logger),
+        // Off when the key is absent (#542)
+        explicitMarkEnabled: configMap.get(EXPLICIT_MARK_SETTING_KEY) === 'true',
       },
       oidc: {
         enabled: configMap.get('oidc.enabled') === 'true',
@@ -179,6 +191,7 @@ export async function GET(request: NextRequest) {
       prowlarr: {
         url: configMap.get('prowlarr_url') || '',
         apiKey: maskValue('api_key', configMap.get('prowlarr_api_key')),
+        serverType: parseServerType(configMap.get(INDEXER_SERVER_TYPE_KEY)),
       },
       indexerOptions: {
         // Default ON: missing or any value other than 'false' is treated as enabled.
@@ -238,6 +251,9 @@ export async function GET(request: NextRequest) {
         fileRenameTemplate: configMap.get('file_rename_template') || '{title}',
         fileChmod: configMap.get('file_chmod') || '664',
         dirChmod: configMap.get('dir_chmod') || '775',
+        filePlacement: parseFilePlacement(configMap.get(FILE_PLACEMENT_KEY)),
+        metadataOpfEnabled: configMap.get(METADATA_OPF_KEY) === 'true',
+        linkFallbackLast: parseLinkFallbackNote(configMap.get(LINK_FALLBACK_KEY)),
       },
       ebook: {
         // New granular source toggles (with migration from legacy ebook_sidecar_enabled)

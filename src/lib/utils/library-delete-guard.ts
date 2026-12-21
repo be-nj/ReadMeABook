@@ -2,15 +2,17 @@
  * Component: Library Delete Guard (admin request deletes)
  * Documentation: documentation/admin-features/request-deletion.md
  *
- * Decides whether deleting a request may remove the book's stored library
- * folder (`Audiobook.filePath`), or ebook files in it. A folder is removed only
- * when it provably holds this book's import and nothing else:
- *  a. strictly inside media_dir (never media_dir itself)
+ * Decides whether deleting a request may remove anything from the book's stored
+ * library folder (`Audiobook.filePath`). An ebook request delete runs rules a-c on the
+ * folder of each file it recorded (utils/ebook-placement.ts). An audiobook request
+ * delete removes files only when the folder provably holds this book's import, and
+ * then only what that import placed (utils/book-folder-delete.ts, #526):
+ *  a. strictly inside media_dir or a shelf's media folder (never one of those folders itself)
  *  b. equals or contains no configured root (download dirs, mapped paths, bookdrop)
  *  c. equals or contains no other book's stored folder (each row canonicalized;
  *     rows whose folder no longer exists are skipped)
  *  evidence: the audio files directly in the folder hash to the book's
- *     filesHash, and no subfolder holds audio (the removal is recursive)
+ *     filesHash, and no subfolder holds audio
  * A missing folder counts as already gone only when the library looks mounted
  * (media_dir readable and not empty, and some other stored folder exists).
  * Rules a-c apply to the canonical folder and, for a symlink, to the link's own
@@ -31,7 +33,7 @@ import {
   UnsafeDeleteError,
 } from './delete-guard';
 import { generateFilesHash } from './files-hash';
-import { isAudioFile, isEbookFile, walkFiles } from './import-inventory';
+import { isAudioFile, walkFiles } from './import-inventory';
 
 export interface LibraryBook {
   id: string;
@@ -46,6 +48,7 @@ export interface SafeLibraryDelete {
   canonicalPath: string;
   /** False when nothing exists at filePath (already gone): there is nothing to remove. */
   exists: boolean;
+  /** The configured roots; `mediaDir` is the media folder that holds this book (media_dir or a shelf's). */
   roots: GuardRoots;
 }
 
@@ -116,6 +119,24 @@ export async function folderEvidenceBlocker(dir: string, filesHash: string | nul
   return null;
 }
 
+interface MediaRoot {
+  dir: string;
+  canonical: CanonicalPath;
+}
+
+/** media_dir and every shelf's media folder (multi-library). */
+async function mediaRoots(roots: GuardRoots): Promise<MediaRoot[]> {
+  return Promise.all(
+    [roots.mediaDir, ...(roots.shelfMediaDirs ?? [])].map(async (dir) => ({ dir, canonical: await canonicalize(dir) }))
+  );
+}
+
+/** The deepest media folder that holds the path; media_dir when none does (rule a then refuses). */
+function holdingMediaRoot(c: CanonicalPath, media: MediaRoot[]): MediaRoot {
+  const holding = media.filter((m) => isStrictlyInside(c, m.canonical));
+  return holding.sort((a, b) => b.canonical.path.length - a.canonical.path.length)[0] ?? media[0];
+}
+
 /** Rules a-c on one location; throws UnsafeDeleteError with the reason. */
 function checkLocation(
   candidate: string,
@@ -140,7 +161,7 @@ function checkLocation(
 
 /**
  * True when the stored folder no longer exists AND lies outside the current
- * media_dir: a stale record (e.g. the library moved), not something to delete
+ * media_dir and the shelves' media folders: a stale record (e.g. the library moved), not something to delete
  * or protect. False when unsure (roots unreadable, path still there).
  */
 export async function isStaleStoredFolder(filePath: string | null): Promise<boolean> {
@@ -152,9 +173,9 @@ export async function isStaleStoredFolder(filePath: string | null): Promise<bool
   );
   if (!missing) return false;
   try {
-    const media = await canonicalize((await collectGuardRoots()).mediaDir);
+    const media = await mediaRoots(await collectGuardRoots());
     const c = await canonicalize(filePath);
-    return !isSameEntry(c, media) && !isStrictlyInside(c, media);
+    return media.every((m) => !isSameEntry(c, m.canonical) && !isStrictlyInside(c, m.canonical));
   } catch {
     return false;
   }
@@ -178,10 +199,15 @@ export async function assertSafeLibraryDelete(
   } catch (error) {
     throw new UnsafeDeleteError(filePath, error instanceof Error ? error.message : String(error));
   }
-  const media = await canonicalize(roots.mediaDir);
-  const otherRoots = await Promise.all(
-    [...roots.downloadRoots, ...(roots.otherRoots ?? [])].filter(Boolean).map(canonicalize)
-  );
+  const target = await canonicalize(filePath);
+  const allMedia = await mediaRoots(roots);
+  const holding = holdingMediaRoot(target, allMedia);
+  const media = holding.canonical;
+  roots = { ...roots, mediaDir: holding.dir };
+  const otherRoots = [
+    ...allMedia.filter((m) => m !== holding).map((m) => m.canonical),
+    ...(await Promise.all([...roots.downloadRoots, ...(roots.otherRoots ?? [])].filter(Boolean).map(canonicalize))),
+  ];
   const otherBooks = await otherBookFolders(book.id);
   const others = otherBooks.folders;
 
@@ -191,7 +217,6 @@ export async function assertSafeLibraryDelete(
     throw new UnsafeDeleteError(filePath, `it could not be checked (${error.code ?? 'error'})`);
   });
 
-  const target = await canonicalize(filePath);
   checkLocation(filePath, target, media, otherRoots, others, '');
   if (!entry) {
     // Already gone only if the library looks mounted; otherwise nothing is touched
@@ -215,25 +240,4 @@ export async function assertSafeLibraryDelete(
     if (blocker) throw new UnsafeDeleteError(filePath, blocker);
   }
   return { deletePath, canonicalPath: target.path, exists: true, roots };
-}
-
-/**
- * Ebook files an ebook request delete may unlink from `filePath`: rules a-c on
- * the folder, then every ebook file directly in it when the folder passes the
- * audio evidence rule, or the only one when it holds exactly one. Otherwise
- * (a shared or user folder with several ebooks) UnsafeDeleteError.
- */
-export async function planEbookDelete(filePath: string, book: LibraryBook): Promise<string[]> {
-  const safe = await assertSafeLibraryDelete(filePath, book, { evidence: false });
-  if (!safe.exists) return [];
-  const entries = await fs.readdir(safe.canonicalPath, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
-    throw new UnsafeDeleteError(filePath, `the folder could not be read (${error.code ?? 'error'})`);
-  });
-  const ebooks = entries.filter((e) => e.isFile() && isEbookFile(e.name)).map((e) => path.join(safe.canonicalPath, e.name));
-  if (ebooks.length <= 1) return ebooks;
-  const blocker = await folderEvidenceBlocker(safe.canonicalPath, book.filesHash);
-  if (blocker) {
-    throw new UnsafeDeleteError(filePath, `it holds ${ebooks.length} ebook files and is not provably this book's folder (${blocker})`);
-  }
-  return ebooks;
 }

@@ -8,6 +8,15 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import type { Page } from '@playwright/test';
 
+/**
+ * Waits until every animation that ends (CSS transitions, finite CSS animations) has stopped.
+ * Endless ones (the header's pulsing update-available dot, spinners, skeleton pulses) never stop,
+ * so they are skipped: the update dot shows only when the browser's GitHub version check answers
+ * in time, and a wait on it would hang or pass on that timing.
+ */
+export const settleAnimations = (page: Page) =>
+  page.waitForFunction(() => document.getAnimations().every((a) => a.playState !== 'running' || a.effect?.getTiming().iterations === Infinity));
+
 /** True when run.mjs started the exec bridge (untainted runs only). */
 export const execBridgeAvailable = () => Boolean(process.env.E2E_EXEC_BRIDGE_URL && process.env.E2E_EXEC_TOKEN);
 export const EXEC_BRIDGE_SKIP = 'needs the exec bridge (docker exec into the stack), which run.mjs only provides for untainted runs';
@@ -180,8 +189,10 @@ export interface Recorded {
   added?: { hash?: string; nzoId?: string; releaseId: string | null }[];
   /** qBittorrent add: hashes the client already had (answered "Fails." when nothing was new). */
   duplicates?: string[];
-  /** qBittorrent delete / setCategory form fields. */
-  body?: { hashes?: string; deleteFiles?: boolean; category?: string };
+  /** qBittorrent multipart add: each uploaded .torrent as received (#290). */
+  files?: { filename: string; bytes: number; sha256: string }[];
+  /** Form fields: qBittorrent delete / setCategory / add / create|editCategory, SABnzbd addfile. */
+  body?: { hashes?: string; deleteFiles?: boolean; category?: string; savePath?: string; autoTMM?: string; savepath?: string; cat?: string; filename?: string };
 }
 
 /** fetch() against fake-arr /__control (adds the per-run control token). */
@@ -206,14 +217,36 @@ export const fakeArr = {
   async state(): Promise<any> {
     return json(await ctl('/state'), 'fake-arr state');
   },
+  /** A category another app made before RMAB; POST /__control/reset removes it. */
+  async seedCategory(client: 'qbit' | 'sab', name: string, dir = '') {
+    const res = await ctl('/categories', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ client, name, path: dir }) });
+    return json<{ ok: boolean; category: { client: string; name: string; path: string } }>(res, `seed ${client} category ${name}`);
+  },
+  /** Drop one category (seeded, or created by RMAB through the client API); true when it existed. */
+  async removeCategory(client: 'qbit' | 'sab', name: string) {
+    const res = await ctl('/categories', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ client, name, remove: true }) });
+    return json<{ ok: boolean; removed: boolean }>(res, `remove ${client} category ${name}`);
+  },
+  async reset() {
+    return json<{ ok: boolean }>(await ctl('/reset', { method: 'POST' }), 'fake-arr reset');
+  },
 };
 
-/** Recorded requests that carried the Prowlarr API key anywhere other than fake Prowlarr's own origin. */
-export function keyLeaks(records: Recorded[], key: string, prowlarrListener = 9696) {
+/** A fake origin allowed to receive the indexer key (its service and listener port, on host fake-arr). */
+export interface KeyOrigin {
+  service: string;
+  listener: number;
+}
+
+/**
+ * Recorded requests that carried the Prowlarr API key anywhere other than an allowed origin:
+ * fake Prowlarr's own by default; a Newznab spec adds `{ service: 'newznab', listener: 9595 }`.
+ */
+export function keyLeaks(records: Recorded[], key: string, allowed: KeyOrigin[] = [{ service: 'prowlarr', listener: 9696 }]) {
   return records.filter((r) => {
     const carries = Object.values(r.headers).some((v) => String(v).includes(key)) || Object.values(r.query).some((v) => String(v).includes(key));
-    const prowlarrOrigin = r.service === 'prowlarr' && r.listener === prowlarrListener && r.host.startsWith('fake-arr:');
-    return carries && !prowlarrOrigin;
+    const allowedOrigin = r.host.startsWith('fake-arr:') && allowed.some((o) => r.service === o.service && r.listener === o.listener);
+    return carries && !allowedOrigin;
   });
 }
 

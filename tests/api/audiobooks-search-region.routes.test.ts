@@ -149,6 +149,19 @@ describe('Audiobooks search route — region resolution', () => {
     expect(payload.shelf).toBe('en-lib');
   });
 
+  it('passes the title/author/narrator filters to every store and adds up the hidden books', async () => {
+    getShelvesMock.mockResolvedValue([{ libraryId: 'en-lib', regions: ['us', 'uk'], isPrimary: true }]);
+    const search = vi.fn().mockResolvedValue({
+      query: '', results: [], totalResults: 0, page: 1, hasMore: true, languageFilter: { language: 'en', hiddenCount: 4 },
+    });
+    getAudibleServiceMock.mockImplementation((region?: string) => ({ search, getRegion: () => region }) as any);
+
+    const payload = await (await callSearch('http://app/api/audiobooks/search?author=Herbert')).json();
+
+    expect(search.mock.calls).toEqual([['', 1, { filters: { author: 'Herbert' } }], ['', 1, { filters: { author: 'Herbert' } }]]);
+    expect(payload).toMatchObject({ hiddenCount: 8, filterLanguage: 'English' });
+  });
+
   it('ignores an unknown shelf param and uses the primary shelf', async () => {
     getShelvesMock.mockResolvedValue([
       { libraryId: 'en-lib', regions: ['us', 'uk'], isPrimary: false },

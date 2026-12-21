@@ -8,6 +8,7 @@
 import React from 'react';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { textNodesEqualTo } from '../../helpers/stray-text';
 
 const createRequestMock = vi.hoisted(() => vi.fn());
 const authState = {
@@ -107,17 +108,33 @@ describe('AudiobookCard', () => {
     expect(screen.getByTestId('details-modal')).toHaveAttribute('data-open', 'true');
   });
 
-  it('shows processing state for downloaded requests', async () => {
+  it('shows processing state with a spinner for downloading requests', async () => {
     const { AudiobookCard } = await import('@/components/audiobooks/AudiobookCard');
 
-    render(
+    const { container } = render(
       <AudiobookCard
-        audiobook={{ ...baseAudiobook, isRequested: true, requestStatus: 'downloaded' }}
+        audiobook={{ ...baseAudiobook, isRequested: true, requestStatus: 'downloading' }}
       />
     );
 
     // Processing status is shown as a div overlay, not a button
     expect(screen.getByText('Processing')).toBeInTheDocument();
+    expect(container.querySelector('.animate-spin')).not.toBeNull();
+  });
+
+  it('labels a downloaded request "Downloaded" like My Requests, not Processing (#298)', async () => {
+    const { AudiobookCard } = await import('@/components/audiobooks/AudiobookCard');
+
+    const { container } = render(
+      <AudiobookCard
+        audiobook={{ ...baseAudiobook, isRequested: true, isAvailable: false, requestStatus: 'downloaded' }}
+      />
+    );
+
+    expect(screen.getByText('Downloaded')).toBeInTheDocument();
+    expect(screen.queryByText('Processing')).toBeNull();
+    expect(container.querySelector('.animate-spin')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Request' })).toBeNull();
   });
 
   it('shows pending status for awaiting_approval requests', async () => {
@@ -177,5 +194,24 @@ describe('AudiobookCard', () => {
       vi.advanceTimersByTime(5000);
     });
     expect(screen.queryByText('Request failed')).toBeNull();
+  });
+
+  it('renders no rating badge and no stray "0" when the rating is 0', async () => {
+    const { AudiobookCard } = await import('@/components/audiobooks/AudiobookCard');
+
+    const { container } = render(<AudiobookCard audiobook={{ ...baseAudiobook, rating: 0 }} />);
+
+    expect(container.querySelector('svg.text-amber-400')).toBeNull();
+    expect(textNodesEqualTo(container, '0')).toHaveLength(0);
+    expect(screen.queryByText('0.0')).toBeNull();
+  });
+
+  it('renders the rating badge for a positive rating', async () => {
+    const { AudiobookCard } = await import('@/components/audiobooks/AudiobookCard');
+
+    const { container } = render(<AudiobookCard audiobook={{ ...baseAudiobook, rating: 4.5 }} />);
+
+    expect(container.querySelector('svg.text-amber-400')).not.toBeNull();
+    expect(screen.getByText('4.5')).toBeInTheDocument();
   });
 });

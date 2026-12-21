@@ -15,7 +15,13 @@ import { walkFiles, ORGANIZER_EBOOK_FORMATS, type ImportInventory, type Placemen
 import { getMediaDir } from './media-dir';
 import { orderDiscImport } from './disc-layout-fs';
 import { probeStreamDurationMs } from './audio-duration';
+import { checkTaggedChapters, CHAPTER_TABLE_CHANGED } from './chapter-guard';
 import { MAX_COVER_ART_BYTES, MAX_COVER_ART_REDIRECTS, cachedThumbnailPath, isAllowedRemoteCoverUrl, isLibraryCoverSource } from './cover-art-url';
+import { FILE_PLACEMENT_LABELS, isLinkPlacement, type FilePlacement } from './library-placement';
+import type { LinkRefusal } from './link-file';
+import { createdFolders, placeOpf, runLinkPass, undoRefusedImport } from './organize-link-pass';
+import type { OpfOutcome } from './opf-sidecar';
+import { createMergeRunDir, prepareMergeTempDir, removeMergeRunDir, removeTagCopies, tagCopyPaths } from './organize-run-temp';
 
 const moduleLogger = RMABLogger.create('FileOrganizer');
 import {
@@ -64,6 +70,16 @@ export interface OrganizationResult {
   inventory?: ImportInventory;
   /** Files placed whose permissions could not be set (logged once per job by the caller). */
   permissionWarnings?: string[];
+  /** Audio files this run hard-linked to the download. */
+  linkedCount?: number;
+  /** Hard link (copy if not possible): why the book was copied instead. */
+  linkFallback?: LinkRefusal;
+  /** Hard link only: why nothing was imported. */
+  linkRefused?: LinkRefusal;
+  /** Names of this run's links (or metadata.opf) that could not be removed after the link pass failed. */
+  linkLeftBehind?: string[];
+  /** metadata.opf could not be written (error code). */
+  opfError?: string;
 }
 
 export interface PlacementOptions {
@@ -73,6 +89,16 @@ export interface PlacementOptions {
   metadataTaggingEnabled?: boolean;
   /** Manual/Bulk Import: stop a multi-disc import whose source is its own target folder. */
   stopInPlaceDiscLayout?: boolean;
+  /** Chapter merge progress (MergeOptions.onProgress), e.g. the request's merge progress reporter (#216). */
+  onMergeProgress?: (percent: number) => void;
+  /**
+   * Audiobookshelf File placement (default copy). A hard-link placement links the audio to the
+   * download, and the downloaded file is never written: no tags, no merge, no chmod, whatever
+   * else is passed or stored.
+   */
+  filePlacement?: FilePlacement;
+  /** Write metadata.opf into the book folder, before the audio. */
+  writeOpf?: boolean;
 }
 
 export interface EbookOrganizationResult {
@@ -138,6 +164,10 @@ export class FileOrganizer {
       records: [],
     };
 
+    // This run's own merge folder under TEMP_DIR, removed in the finally below
+    let mergeRun: { dir: string; mergedName: string } | null = null;
+    // This run's tagged copies beside the download, removed in the same finally
+    let tagCopies: string[] = [];
     try {
       // Resolve the real on-disk path first: download clients may report a name
       // with a trailing space/dot that the filesystem stripped when creating it.
@@ -185,7 +215,10 @@ export class FileOrganizer {
 
       const baseSourcePath = isFile ? path.dirname(downloadPath) : downloadPath;
 
-      const metadataTaggingEnabled = placement?.metadataTaggingEnabled ?? await prisma.configuration.findUnique({ where: { key: 'metadata_tagging_enabled' } }).then((c) => c?.value === 'true', async (error: unknown) => {
+      // A linked book is the download itself: never tagged, merged or chmod-ed, whatever is stored or passed
+      const linking = isLinkPlacement(placement?.filePlacement);
+      if (linking) await logger?.info(`File placement: ${FILE_PLACEMENT_LABELS[placement!.filePlacement!].toLowerCase()}; linked books are not tagged or merged`);
+      const metadataTaggingEnabled = linking ? false : placement?.metadataTaggingEnabled ?? await prisma.configuration.findUnique({ where: { key: 'metadata_tagging_enabled' } }).then((c) => c?.value === 'true', async (error: unknown) => {
         const skipped = `Metadata tagging skipped: could not read setting (${error instanceof Error ? error.message : 'Unknown error'})`;
         await logger?.warn(skipped); result.errors.push(skipped); return false;
       }); // read once: merge disk-space check + tagging pass
@@ -205,8 +238,8 @@ export class FileOrganizer {
       let mergedInputs: string[] = [];
       let mergeDurationVerified = false;
 
-      // Check for chapter merging if multiple files
-      if (audioFiles.length > 1) {
+      // Check for chapter merging if multiple files (never for a linked book: the merge output is a new file)
+      if (audioFiles.length > 1 && !linking) {
         await logger?.info(`Multiple audio files detected (${audioFiles.length} files) - checking chapter merge settings...`);
 
         try {
@@ -231,6 +264,8 @@ export class FileOrganizer {
             if (isChapterDownload) {
               // Check disk space: the merged file, the ASIN post-step's full copy (when it has tags to write), and the tagged copy when tagging
               const estimatedSize = (await estimateOutputSize(sourceFilePaths)) * (1 + (freeformLabel ? 1 : 0) + (metadataTaggingEnabled ? 1 : 0));
+              // TEMP_DIR exists and holds no stale run folders before the check reads it
+              await prepareMergeTempDir(this.tempDir, this.dirMode, logger);
               const availableSpace = await checkDiskSpace(this.tempDir);
 
               if (availableSpace !== null && availableSpace < estimatedSize) {
@@ -248,13 +283,14 @@ export class FileOrganizer {
                 if (chapters.length === 0) {
                   await logger?.warn(`Chapter analysis failed: No valid chapters found. Organizing files individually.`);
                 } else {
-                  // Create output path in temp directory; the tagger writes `${name}.tmp` beside it, so leave room
+                  // Output in this run's own folder (the basename can become the library name); the tagger writes `${name}.tmp` beside it, so leave room
                   const outputFilename = capFilenameBytes(
                     this.sanitizePath(audiobook.title),
                     '.m4b',
                     metadataTaggingEnabled ? MAX_COMPONENT_BYTES - TAG_TEMP_SUFFIX.length : MAX_COMPONENT_BYTES,
                   );
-                  const outputPath = path.join(this.tempDir, outputFilename);
+                  mergeRun = { dir: await createMergeRunDir(this.tempDir, loggerConfig?.jobId, logger), mergedName: outputFilename };
+                  const outputPath = path.join(mergeRun.dir, outputFilename);
 
                   // Perform merge
                   const mergeResult = await mergeChapters(
@@ -266,6 +302,7 @@ export class FileOrganizer {
                       year: audiobook.year,
                       outputPath,
                       dirMode: this.dirMode,
+                      onProgress: placement?.onMergeProgress,
                     },
                     logger ?? undefined
                   );
@@ -299,7 +336,7 @@ export class FileOrganizer {
           await logger?.warn(`Falling back to organizing ${audioFiles.length} files individually`);
           // Continue with original audioFiles array
         }
-      } else {
+      } else if (!linking) {
         await logger?.info(`Single audio file detected - no chapter merging needed`);
       }
 
@@ -340,10 +377,12 @@ export class FileOrganizer {
               subtitle: audiobook.subtitle,
               language: audiobook.language,
             };
-            // A multi-disc layout's files also get their disc and track (merged files never do)
+            // A multi-disc layout's files also get their disc and track (merged files never do); each copy gets a name of this run's own
+            const outputPaths = await tagCopyPaths(sourceFilePaths, tempMergedFile);
+            tagCopies = outputPaths.filter((_, i) => sourceFilePaths[i] !== tempMergedFile);
             const taggingResults = await (discImport
-              ? tagMultipleFiles(sourceFilePaths, tagValues, audioFiles.map((f) => discImport.tags.get(f)))
-              : tagMultipleFiles(sourceFilePaths, tagValues));
+              ? tagMultipleFiles(sourceFilePaths, tagValues, outputPaths, audioFiles.map((f) => discImport.tags.get(f)))
+              : tagMultipleFiles(sourceFilePaths, tagValues, outputPaths));
 
             const successCount = taggingResults.filter((r) => r.success).length;
             const failCount = taggingResults.filter((r) => !r.success).length;
@@ -383,60 +422,42 @@ export class FileOrganizer {
 
       await logger?.info(`Target path: ${targetPath}`);
 
-      // Create target directory
-      await fs.mkdir(targetPath, { recursive: true, mode: this.dirMode });
+      // Create target directory (the folders this run creates, for a refused import's cleanup)
+      const firstCreated = await fs.mkdir(targetPath, { recursive: true, mode: this.dirMode });
+      const newFolders = linking ? createdFolders(targetPath, firstCreated) : [];
 
-      // Determine if file renaming should be applied
-      const shouldRename = renameConfig?.enabled && renameConfig.template;
-      const isMultiFile = audioFiles.length > 1;
-      const duplicateBasenames = this.findDuplicateBasenames(audioFiles);
-      const usedTargetFilenames = new Set<string>();
+      const filenames = await this.planTargetFilenames(audioFiles, audiobook, renameConfig, logger);
+      const sourcePathOf = (audioFile: string) =>
+        path.isAbsolute(audioFile) ? audioFile : isFile ? downloadPath : path.join(downloadPath, audioFile);
+      const compareExistingFor = (target: string) =>
+        placement?.compareExisting === true || COERCION_CANDIDATE_EXTENSIONS.includes(path.extname(target).toLowerCase());
 
-      if (shouldRename) {
-        await logger?.info(`File renaming enabled with template: ${renameConfig.template}${isMultiFile ? ` (${audioFiles.length} files, indices will be appended)` : ''}`);
-      } else if (duplicateBasenames.size > 0) {
-        await logger?.info(`Detected ${duplicateBasenames.size} duplicate source filename(s); applying folder-aware naming to avoid collisions`);
+      // metadata.opf before any audio (organize-link-pass.ts)
+      let opf: OpfOutcome | null = placement?.writeOpf ? await placeOpf(targetPath, audiobook, this.fileMode, result, logger) : null;
+
+      // Link pass; a book that can't be linked has none of this run's links or OPF left
+      let audioPlaced = false;
+      if (linking) {
+        const pass = await runLinkPass({
+          placement: placement!.filePlacement as 'hardlink' | 'hardlink_only',
+          sources: audioFiles.map(sourcePathOf), names: filenames, targetPath,
+          fileMode: this.fileMode, compareExisting: compareExistingFor, result, logger, opf,
+        });
+        if (pass.kind === 'stop') {
+          await undoRefusedImport(newFolders, null, logger);
+          result.targetPath = targetPath;
+          return result;
+        }
+        audioPlaced = pass.kind === 'linked';
+        // The copy fallback is Copy mode: OPF first, then the copy loop for every file (in place: finds each one there)
+        if (pass.kind === 'copy' && placement?.writeOpf) opf = await placeOpf(targetPath, audiobook, this.fileMode, result, logger);
       }
 
       // Copy audio files (do NOT delete originals - needed for seeding)
-      for (let i = 0; i < audioFiles.length; i++) {
+      for (let i = 0; i < audioFiles.length && !audioPlaced; i++) {
         const audioFile = audioFiles[i];
-        // Handle merged files (absolute paths) vs original files (relative paths)
-        const isAbsolutePath = path.isAbsolute(audioFile);
-        const originalSourcePath = isAbsolutePath
-          ? audioFile // Merged file - use path directly
-          : isFile
-            ? downloadPath
-            : path.join(downloadPath, audioFile);
-
-        // Determine target filename (apply rename template if enabled)
-        let filename: string;
-        if (shouldRename) {
-          const ext = path.extname(audioFile);
-          const variables: TemplateVariables = {
-            author: audiobook.author,
-            title: audiobook.title,
-            narrator: audiobook.narrator,
-            asin: audiobook.asin,
-            year: audiobook.year,
-            series: audiobook.series,
-            seriesPart: audiobook.seriesPart,
-          };
-          filename = buildRenamedFilename(
-            renameConfig.template,
-            variables,
-            ext,
-            isMultiFile ? i + 1 : undefined,
-          );
-          filename = this.makeUniqueFilename(filename, usedTargetFilenames);
-        } else {
-          filename = this.buildSourceAwareFilename(
-            audioFile,
-            duplicateBasenames,
-            usedTargetFilenames
-          );
-        }
-
+        const originalSourcePath = sourcePathOf(audioFile);
+        const filename = filenames[i];
         const targetFilePath = path.join(targetPath, filename);
 
         // Tagged derivative (when tagging succeeded); the original stays untouched for seeding
@@ -447,15 +468,22 @@ export class FileOrganizer {
         if (freeform?.warning) await logger?.warn(`${path.basename(audioFile)}: ${freeform.warning}`);
         if (freeform?.written) await logger?.info(`Embedded ${freeformLabel} in ${path.basename(audioFile)}`);
 
-        const placed: AudioPlacement = await placeAudio(originalSourcePath, taggedFilePath, targetFilePath, {
+        // #511: the final tagged copy must keep the source's chapter table; if not, it is dropped (removed below)
+        // and the original placed exactly as with tagging off
+        const chapters = taggedFilePath ? await checkTaggedChapters(originalSourcePath, taggedFilePath, path.basename(audioFile)) : null;
+        if (chapters && chapters.outcome !== 'kept') await logger?.warn(chapters.warning);
+        const chaptersChanged = chapters?.outcome === 'changed';
+
+        let placed: AudioPlacement = await placeAudio(originalSourcePath, chaptersChanged ? undefined : taggedFilePath, targetFilePath, {
           fileMode: this.fileMode,
           // Coercion renames only this import's content, so a retry must know whether a same-size
           // .mp4/.m4a already there is ours (identical) rather than just present
-          compareExisting:
-            placement?.compareExisting === true ||
-            COERCION_CANDIDATE_EXTENSIONS.includes(path.extname(targetFilePath).toLowerCase()),
+          compareExisting: compareExistingFor(targetFilePath),
           probeDuration: probeStreamDurationMs,
         });
+        if (chaptersChanged && placed.status === 'copied') {
+          placed = { ...placed, tagsDropped: CHAPTER_TABLE_CHANGED, reason: placed.reason ?? `${CHAPTER_TABLE_CHANGED}; original placed without metadata tags` };
+        }
 
         // Records are keyed on the original source; a merged file stands for all its chapters
         const sources = tempMergedFile && originalSourcePath === tempMergedFile ? mergedInputs : [originalSourcePath];
@@ -511,16 +539,6 @@ export class FileOrganizer {
           default:
             await logger?.error(`Failed to copy ${filename}: ${placed.reason}`);
             result.errors.push(`Failed to copy ${audioFile}: ${placed.reason}`);
-        }
-      }
-
-      // Clean up temp merged file after successful copy
-      if (tempMergedFile) {
-        try {
-          await fs.unlink(tempMergedFile);
-          await logger?.info(`Cleaned up temp merged file: ${path.basename(tempMergedFile)}`);
-        } catch (cleanupError) {
-          await logger?.warn(`Failed to clean up temp merged file: ${path.basename(tempMergedFile)}`);
         }
       }
 
@@ -590,6 +608,8 @@ export class FileOrganizer {
       } else {
         result.errors.push('No audio files were successfully copied to the target directory');
         await logger?.error(`Organization failed: no audio files copied despite ${audioFiles.length} file(s) found`);
+        // An OPF beside no audio would describe nothing (folders and cover stay as today)
+        if (opf) await undoRefusedImport([], opf, logger);
       }
 
       // DO NOT clean up download directory - files needed for seeding
@@ -601,6 +621,9 @@ export class FileOrganizer {
       await logger?.error(`Organization failed: ${error instanceof Error ? error.message : 'Unknown error'}`);
       result.errors.push(error instanceof Error ? error.message : 'Unknown error');
       return result;
+    } finally {
+      if (mergeRun) await removeMergeRunDir(this.tempDir, mergeRun.dir, mergeRun.mergedName, logger);
+      await removeTagCopies(tagCopies, logger);
     }
   }
 
@@ -760,6 +783,33 @@ export class FileOrganizer {
    */
   private sanitizePath(name: string): string {
     return capGraphemeUnits(this.cleanPathName(name), PATH_NAME_UNITS);
+  }
+
+  /** Library file name per audio file (rename template, else folder-aware source names), unique within the book. */
+  private async planTargetFilenames(
+    audioFiles: string[],
+    audiobook: AudiobookMetadata,
+    renameConfig: { enabled: boolean; template: string } | undefined,
+    logger: RMABLogger | null
+  ): Promise<string[]> {
+    const shouldRename = renameConfig?.enabled && renameConfig.template;
+    const isMultiFile = audioFiles.length > 1;
+    const duplicateBasenames = this.findDuplicateBasenames(audioFiles);
+    const used = new Set<string>();
+    if (shouldRename) {
+      await logger?.info(`File renaming enabled with template: ${renameConfig.template}${isMultiFile ? ` (${audioFiles.length} files, indices will be appended)` : ''}`);
+    } else if (duplicateBasenames.size > 0) {
+      await logger?.info(`Detected ${duplicateBasenames.size} duplicate source filename(s); applying folder-aware naming to avoid collisions`);
+    }
+    return audioFiles.map((audioFile, i) => {
+      if (!shouldRename) return this.buildSourceAwareFilename(audioFile, duplicateBasenames, used);
+      const variables: TemplateVariables = {
+        author: audiobook.author, title: audiobook.title, narrator: audiobook.narrator, asin: audiobook.asin,
+        year: audiobook.year, series: audiobook.series, seriesPart: audiobook.seriesPart,
+      };
+      const name = buildRenamedFilename(renameConfig.template, variables, path.extname(audioFile), isMultiFile ? i + 1 : undefined);
+      return this.makeUniqueFilename(name, used);
+    });
   }
 
   private findDuplicateBasenames(files: string[]): Set<string> {

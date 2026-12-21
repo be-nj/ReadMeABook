@@ -8,6 +8,8 @@ import { createPrismaMock } from '../helpers/prisma';
 import { createJobQueueMock } from '../helpers/job-queue';
 
 const prismaMock = createPrismaMock();
+// Every status write of the job also refuses a download, a pick, approval-waiting or denied (#591)
+const KEEP_PICK_WHERE = { notIn: ['cancelled', 'downloading', 'processing', 'downloaded', 'available', 'awaiting_approval', 'denied'] };
 const configMock = vi.hoisted(() => ({ get: vi.fn(), getAudibleRegion: vi.fn().mockResolvedValue('us') }));
 const jobQueueMock = createJobQueueMock();
 const prowlarrMock = vi.hoisted(() => ({ search: vi.fn(), searchWithVariations: vi.fn() }));
@@ -62,7 +64,7 @@ describe('processSearchIndexers', () => {
     expect(result.success).toBe(false);
     expect(prismaMock.request.updateMany).toHaveBeenLastCalledWith(
       expect.objectContaining({
-        where: { id: 'req-1', deletedAt: null, status: { not: 'cancelled' } },
+        where: { id: 'req-1', deletedAt: null, status: KEEP_PICK_WHERE },
         data: expect.objectContaining({ status: 'awaiting_search' }),
       })
     );
@@ -118,13 +120,14 @@ describe('processSearchIndexers', () => {
       'req-2',
       { id: 'a2', title: 'Book', author: 'Author' },
       expect.objectContaining({ title: 'Book - Author' }),
-      [expect.objectContaining({ title: 'Book - Author - Alternate' })]
+      [expect.objectContaining({ title: 'Book - Author - Alternate' })],
+      { clientFailures: 0 } // an automatic grab starts its chain at 0 (#332)
     );
     expect(prowlarrMock.searchWithVariations).toHaveBeenCalledWith('Book', 'Author', {
       categories: [3030],
       indexerIds: [1],
       minSeeders: 1,
-    }, { exactTitle: false });
+    }, { exactTitle: false }, expect.any(Object));
   });
 
   it('sends admin custom search terms exactly, with no fallback variations (#316)', async () => {
@@ -149,7 +152,7 @@ describe('processSearchIndexers', () => {
       categories: [3030],
       indexerIds: [1],
       minSeeders: 1,
-    }, { exactTitle: true });
+    }, { exactTitle: true }, expect.any(Object));
   });
 
   it('ranks all candidates before limiting automatic search to 100 results', async () => {
@@ -187,7 +190,8 @@ describe('processSearchIndexers', () => {
       'req-rank-before-limit',
       expect.anything(),
       expect.objectContaining({ guid: 'guid-100' }),
-      expect.any(Array)
+      expect.any(Array),
+      { clientFailures: 0 }
     );
     const fallbackResults = jobQueueMock.addDownloadJob.mock.calls[0][3];
     expect(fallbackResults).toHaveLength(99);
@@ -208,7 +212,7 @@ describe('processSearchIndexers', () => {
 
     expect(prismaMock.request.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: 'req-3', deletedAt: null, status: { not: 'cancelled' } },
+        where: { id: 'req-3', deletedAt: null, status: KEEP_PICK_WHERE },
         data: expect.objectContaining({ status: 'failed' }),
       })
     );
@@ -228,7 +232,8 @@ describe('processSearchIndexers', () => {
     expect(prismaMock.request.update).not.toHaveBeenCalled();
     expect(result).toMatchObject({ success: true, requestId: 'req-c' });
     expect(prismaMock.request.updateMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: { id: 'req-c', deletedAt: null, status: { not: 'cancelled' } },
+      // also refuses a download, a pick, approval-waiting or denied (#591)
+      where: { id: 'req-c', deletedAt: null, status: KEEP_PICK_WHERE },
       data: expect.objectContaining({ status: 'searching' }),
     }));
     expect(prowlarrMock.searchWithVariations).not.toHaveBeenCalled();
@@ -251,7 +256,7 @@ describe('processSearchIndexers', () => {
       expect.objectContaining({ data: expect.objectContaining({ status: 'failed' }) })
     );
     expect(prismaMock.request.updateMany).toHaveBeenLastCalledWith(expect.objectContaining({
-      where: { id: 'req-r', deletedAt: null, status: { not: 'cancelled' } },
+      where: { id: 'req-r', deletedAt: null, status: KEEP_PICK_WHERE },
       data: expect.objectContaining({ status: 'failed' }),
     }));
     expect(prismaMock.request.update).not.toHaveBeenCalledWith(
@@ -282,7 +287,7 @@ describe('processSearchIndexers', () => {
         expect.objectContaining({ data: expect.objectContaining({ status: 'awaiting_search' }) })
       );
       expect(prismaMock.request.updateMany).toHaveBeenLastCalledWith(expect.objectContaining({
-        where: { id, deletedAt: null, status: { not: 'cancelled' } },
+        where: { id, deletedAt: null, status: KEEP_PICK_WHERE },
         data: expect.objectContaining({ status: 'awaiting_search' }),
       }));
       expect(result).toMatchObject({ success: true, requestId: id });
@@ -373,7 +378,8 @@ describe('processSearchIndexers', () => {
       'req-filter-name',
       expect.objectContaining({ id: 'a-filter' }),
       expect.objectContaining({ title: 'Good Release - Author' }),
-      []
+      [],
+      { clientFailures: 0 }
     );
   });
 
@@ -430,7 +436,8 @@ describe('processSearchIndexers', () => {
       'req-filter-hash',
       expect.anything(),
       expect.objectContaining({ title: 'Good Release - Author' }),
-      []
+      [],
+      { clientFailures: 0 }
     );
   });
 
@@ -485,7 +492,7 @@ describe('processSearchIndexers', () => {
     expect(result.message).toMatch(/No usable releases — 2 candidates tried, all blocked/);
     expect(prismaMock.request.updateMany).toHaveBeenLastCalledWith(
       expect.objectContaining({
-        where: { id: 'req-exhausted', deletedAt: null, status: { not: 'cancelled' } },
+        where: { id: 'req-exhausted', deletedAt: null, status: KEEP_PICK_WHERE },
         data: expect.objectContaining({
           status: 'awaiting_search',
           errorMessage: 'No usable releases — 2 candidates tried, all blocked',

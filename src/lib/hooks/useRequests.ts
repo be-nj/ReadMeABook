@@ -11,6 +11,7 @@ import useSWRInfinite from 'swr/infinite';
 import { useAuth } from '@/contexts/AuthContext';
 import { fetchWithAuth } from '@/lib/utils/api';
 import { Audiobook } from './useAudiobooks';
+import type { SearchFailureSummary } from '@/lib/utils/indexer-search-failures';
 
 export interface Request {
   id: string;
@@ -20,6 +21,7 @@ export interface Request {
   createdAt: string;
   updatedAt: string;
   completedAt?: string;
+  explicit?: boolean; // #542
   audiobook: {
     id: string;
     title: string;
@@ -176,7 +178,7 @@ export function useCreateRequest() {
 
   const createRequest = async (
     audiobook: Audiobook,
-    options?: { skipAutoSearch?: boolean; shelfLibraryId?: string; forceShelfOverride?: boolean }
+    options?: { skipAutoSearch?: boolean; explicit?: boolean; shelfLibraryId?: string; forceShelfOverride?: boolean }
   ) => {
     if (!accessToken) {
       throw new Error('Not authenticated');
@@ -194,6 +196,7 @@ export function useCreateRequest() {
         },
         body: JSON.stringify({
           audiobook,
+          ...(options?.explicit ? { explicit: true } : {}),
           ...(options?.shelfLibraryId ? { shelfLibraryId: options.shelfLibraryId } : {}),
           ...(options?.forceShelfOverride ? { forceShelfOverride: true } : {}),
         }),
@@ -319,6 +322,7 @@ export function useInteractiveSearch() {
   const { accessToken } = useAuth();
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [searchFailures, setSearchFailures] = useState<SearchFailureSummary | null>(null);
 
   const searchTorrents = async (requestId: string, customTitle?: string) => {
     if (!accessToken) {
@@ -327,6 +331,7 @@ export function useInteractiveSearch() {
 
     setIsLoading(true);
     setError(null);
+    setSearchFailures(null);
 
     try {
       const response = await fetchWithAuth(`/api/requests/${requestId}/interactive-search`, {
@@ -343,6 +348,7 @@ export function useInteractiveSearch() {
         throw new Error(data.message || 'Failed to search for torrents');
       }
 
+      setSearchFailures(data.searchFailures ?? null); // some indexer searches failed (#522)
       return data.results || [];
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Unknown error';
@@ -353,7 +359,7 @@ export function useInteractiveSearch() {
     }
   };
 
-  return { searchTorrents, isLoading, error };
+  return { searchTorrents, isLoading, error, searchFailures };
 }
 
 export function useSelectTorrent() {
@@ -404,6 +410,7 @@ export function useSearchTorrents() {
   const { accessToken } = useAuth();
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [searchFailures, setSearchFailures] = useState<SearchFailureSummary | null>(null);
 
   /** exactTitle: the user edited the title, so it is sent as given (no fallback queries, #316) */
   const searchTorrents = async (title: string, author: string, asin?: string, exactTitle?: boolean) => {
@@ -413,6 +420,7 @@ export function useSearchTorrents() {
 
     setIsLoading(true);
     setError(null);
+    setSearchFailures(null);
 
     try {
       const response = await fetchWithAuth('/api/audiobooks/search-torrents', {
@@ -429,6 +437,7 @@ export function useSearchTorrents() {
         throw new Error(data.message || 'Failed to search for torrents');
       }
 
+      setSearchFailures(data.searchFailures ?? null); // some indexer searches failed (#522)
       return data.results || [];
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Unknown error';
@@ -439,7 +448,7 @@ export function useSearchTorrents() {
     }
   };
 
-  return { searchTorrents, isLoading, error };
+  return { searchTorrents, isLoading, error, searchFailures };
 }
 
 export function useRequestWithTorrent() {
@@ -447,7 +456,7 @@ export function useRequestWithTorrent() {
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const requestWithTorrent = async (audiobook: Audiobook, torrent: any) => {
+  const requestWithTorrent = async (audiobook: Audiobook, torrent: any, options?: { explicit?: boolean }) => {
     if (!accessToken) {
       throw new Error('Not authenticated');
     }
@@ -461,7 +470,7 @@ export function useRequestWithTorrent() {
         headers: {
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ audiobook, torrent }),
+        body: JSON.stringify({ audiobook, torrent, ...(options?.explicit ? { explicit: true } : {}) }),
       });
 
       const data = await response.json();
@@ -500,6 +509,7 @@ export function useInteractiveSearchEbook() {
   const { accessToken } = useAuth();
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [searchFailures, setSearchFailures] = useState<SearchFailureSummary | null>(null);
 
   const searchEbooks = async (requestId: string, customTitle?: string) => {
     if (!accessToken) {
@@ -508,6 +518,7 @@ export function useInteractiveSearchEbook() {
 
     setIsLoading(true);
     setError(null);
+    setSearchFailures(null);
 
     try {
       const response = await fetchWithAuth(`/api/requests/${requestId}/interactive-search-ebook`, {
@@ -524,6 +535,7 @@ export function useInteractiveSearchEbook() {
         throw new Error(data.error || data.message || 'Failed to search for ebooks');
       }
 
+      setSearchFailures(data.searchFailures ?? null); // some indexer searches failed (#522)
       return data.results || [];
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Unknown error';
@@ -534,7 +546,7 @@ export function useInteractiveSearchEbook() {
     }
   };
 
-  return { searchEbooks, isLoading, error };
+  return { searchEbooks, isLoading, error, searchFailures };
 }
 
 export function useSelectEbook() {
@@ -677,6 +689,7 @@ export function useInteractiveSearchEbookByAsin() {
   const { accessToken } = useAuth();
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [searchFailures, setSearchFailures] = useState<SearchFailureSummary | null>(null);
 
   const searchEbooks = async (asin: string, customTitle?: string) => {
     if (!accessToken) {
@@ -685,6 +698,7 @@ export function useInteractiveSearchEbookByAsin() {
 
     setIsLoading(true);
     setError(null);
+    setSearchFailures(null);
 
     try {
       const response = await fetchWithAuth(`/api/audiobooks/${asin}/interactive-search-ebook`, {
@@ -701,6 +715,7 @@ export function useInteractiveSearchEbookByAsin() {
         throw new Error(data.error || data.message || 'Failed to search for ebooks');
       }
 
+      setSearchFailures(data.searchFailures ?? null); // some indexer searches failed (#522)
       return data.results || [];
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Unknown error';
@@ -711,7 +726,7 @@ export function useInteractiveSearchEbookByAsin() {
     }
   };
 
-  return { searchEbooks, isLoading, error };
+  return { searchEbooks, isLoading, error, searchFailures };
 }
 
 export function useSelectEbookByAsin() {

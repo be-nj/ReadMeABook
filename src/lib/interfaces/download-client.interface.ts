@@ -120,6 +120,18 @@ export interface AddDownloadResult {
  */
 export type DownloadProbe = { found: true; info: DownloadInfo } | { found: false };
 
+/** What RMAB knows about a usenet job it added: the release title and the category it used */
+export interface QueuedJobMatch {
+  name?: string | null;
+  category?: string | null;
+}
+
+/**
+ * `not_queued`: the job left the queue (finished or moved to history); `mismatch`: not the job RMAB added;
+ * `unconfirmed`: the client did not confirm the delete (SABnzbd still lists the job in its queue)
+ */
+export type QueuedDeleteResult = 'deleted' | 'not_queued' | 'mismatch' | 'unconfirmed';
+
 /** Options for adding a new download */
 export interface AddDownloadOptions {
   /** Category/label to assign */
@@ -151,10 +163,22 @@ export class DownloadSourceError extends Error {
     message: string,
     public readonly status: number | undefined,
     public readonly sourceUrl: string,
-    public readonly originalError?: unknown
+    public readonly originalError?: unknown,
+    /** Which server answered (set by the shared fetcher); never a path, query or header value */
+    public readonly failure?: SourceFetchFailure
   ) {
     super(message);
   }
+}
+
+/** The hop that returned a failed source fetch's HTTP status */
+export interface SourceFetchFailure {
+  /** prowlarr: the configured Prowlarr origin; redirect: another host after a redirect; direct: another host, no redirect */
+  hop: 'prowlarr' | 'redirect' | 'direct';
+  /** Redirects followed before the failing response */
+  redirects: number;
+  /** Scheme word of `WWW-Authenticate` (e.g. `Basic`), never the realm or parameters */
+  authScheme?: string;
 }
 
 /** HTTP source failures that may clear on their own or succeed via another indexer. */
@@ -224,6 +248,12 @@ export interface IDownloadClient {
   addDownload(url: string, options?: AddDownloadOptions): Promise<AddDownloadResult>;
 
   /**
+   * Add a .torrent file's bytes as they are (admin Add Torrent). Torrent clients only; the same add
+   * as a fetched .torrent in addDownload (category, tag, save path, seed limits, takeover check).
+   */
+  addTorrentData?(data: Buffer, options?: AddDownloadOptions): Promise<AddDownloadResult>;
+
+  /**
    * Get current status of a download.
    * Includes retry logic for race conditions (e.g., torrent not immediately available after adding).
    * @param id - Download ID returned by addDownload
@@ -258,6 +288,13 @@ export interface IDownloadClient {
   deleteDownload(id: string, deleteFiles?: boolean): Promise<void>;
 
   /**
+   * Cancel (usenet): delete a job with its files only while it is still in the queue, never from
+   * history. NZBGet also requires its name or category to match what RMAB expects (it reuses ids);
+   * SABnzbd answers 'deleted' only when it confirms the delete.
+   */
+  deleteQueuedDownload?(id: string, expected: QueuedJobMatch): Promise<QueuedDeleteResult>;
+
+  /**
    * Perform post-download cleanup specific to the client.
    * - qBittorrent: No-op (torrents continue seeding, handled by cleanup job)
    * - SABnzbd: Archives the completed NZB from history
@@ -267,11 +304,17 @@ export interface IDownloadClient {
 
   /**
    * Get available categories/labels from the download client.
-   * - qBittorrent: Returns configured category names
-   * - Transmission: Returns empty array (uses free-form labels)
-   * - Usenet clients: Returns empty array (feature scoped to torrent clients)
+   * - qBittorrent/SABnzbd/NZBGet: configured category names (SABnzbd's `*` left out);
+   *   throws when the client can't be read (an empty list must mean "none")
+   * - Deluge: labels; Transmission: empty array (uses free-form labels)
    */
   getCategories(): Promise<string[]>;
+
+  /**
+   * Usenet clients: the folder a category writes jobs to, as the client sees it (unmapped).
+   * Null when unknown; throws when the client can't be read.
+   */
+  getCategoryFolder?(category: string): Promise<string | null>;
 
   /**
    * Set the category/label for a download.

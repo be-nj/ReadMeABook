@@ -9,8 +9,12 @@ import https from 'https';
 import zlib from 'zlib';
 import { RMABLogger } from '@/lib/utils/logger';
 import { fetchDownloadSource } from '@/lib/integrations/download-source';
+import { newznabNzbName, nzbSourceUnreachableMessage } from '@/lib/integrations/nzb-filename';
+import type { IndexerServerType } from '@/lib/utils/indexer-server-type';
 import { urlForLog } from '@/lib/utils/prowlarr-url';
 import { PathMapper, PathMappingConfig } from '@/lib/utils/path-mapper';
+import { findCategory, sameCategory } from '@/lib/utils/download-category';
+import { nzbgetCategoryFolder } from './nzbget-category-folder';
 import {
   IDownloadClient,
   DownloadClientType,
@@ -21,6 +25,8 @@ import {
   AddDownloadResult,
   ConnectionTestResult,
   DownloadSourceError,
+  QueuedJobMatch,
+  QueuedDeleteResult,
 } from '../interfaces/download-client.interface';
 
 const logger = RMABLogger.create('NZBGet');
@@ -113,6 +119,7 @@ export class NZBGetService implements IDownloadClient {
   private username: string;
   private password: string;
   private defaultCategory: string;
+  private categoryOwned: boolean;
   private defaultDownloadDir: string;
   private disableSSLVerify: boolean;
   private httpsAgent?: https.Agent;
@@ -125,12 +132,14 @@ export class NZBGetService implements IDownloadClient {
     defaultCategory: string = 'readmeabook',
     defaultDownloadDir: string = '/downloads',
     disableSSLVerify: boolean = false,
-    pathMappingConfig?: PathMappingConfig
+    pathMappingConfig?: PathMappingConfig,
+    categoryOwned: boolean = true // false: the category already existed; never created or re-pathed
   ) {
     this.baseUrl = baseUrl.replace(/\/$/, '');
     this.username = username || '';
     this.password = password || '';
     this.defaultCategory = defaultCategory;
+    this.categoryOwned = categoryOwned;
     this.defaultDownloadDir = defaultDownloadDir;
     this.disableSSLVerify = disableSSLVerify;
     this.pathMappingConfig = pathMappingConfig || { enabled: false, remotePath: '', localPath: '' };
@@ -254,7 +263,7 @@ export class NZBGetService implements IDownloadClient {
         nzbBuffer = zlib.gunzipSync(nzbBuffer);
         logger.info(`Decompressed NZB file: ${nzbBuffer.length} bytes`);
       }
-      filename = this.extractNZBFilename(url, source.headers['content-disposition'] as string | undefined);
+      filename = this.extractNZBFilename(url, source.headers['content-disposition'] as string | undefined, options?.releaseTitle, options?.sourceAuth?.serverType);
     } catch (error) {
       if (axios.isAxiosError(error)) {
         const status = error.response?.status;
@@ -266,12 +275,8 @@ export class NZBGetService implements IDownloadClient {
             error
           );
         }
-        if (error.code === 'ECONNREFUSED') {
-          throw new Error('Failed to download NZB file: Connection refused. Is Prowlarr running?');
-        }
-        if (error.code === 'ETIMEDOUT' || error.code === 'ENOTFOUND') {
-          throw new Error('Failed to download NZB file: Connection timed out. Check Prowlarr URL and network.');
-        }
+        const unreachable = nzbSourceUnreachableMessage(error.code, options?.sourceAuth?.serverType);
+        if (unreachable) throw new Error(unreachable);
       }
       throw error;
     }
@@ -400,6 +405,33 @@ export class NZBGetService implements IDownloadClient {
   }
 
   /**
+   * Cancel: GroupFinalDelete (job and its files) only while the job is in the queue and its name or
+   * category matches (any case; the caller passes a category only when it is ReadMeABook's own).
+   * Never deletes from history: NZBGet reuses ids after a reinstall.
+   */
+  async deleteQueuedDownload(id: string, expected: QueuedJobMatch): Promise<QueuedDeleteResult> {
+    const nzbId = parseInt(id, 10);
+    const groups = await this.rpc<NZBGetGroupItem[]>('listgroups', [0]);
+    const group = groups?.find(g => g.NZBID === nzbId);
+    if (!group) return 'not_queued';
+
+    const bare = (name: string | null | undefined) => (name ?? '').trim().replace(/\.nzb$/i, '').toLowerCase();
+    const nameMatches = !!expected.name && bare(group.NZBName) === bare(expected.name);
+    const categoryMatches = sameCategory(group.Category, expected.category);
+    if (!nameMatches && !categoryMatches) {
+      logger.warn(`Queued job ${id} ("${group.NZBName}", category "${group.Category}") does not match the cancelled download; left as it is`);
+      return 'mismatch';
+    }
+
+    const result = await this.rpc<boolean>('editqueue', ['GroupFinalDelete', '', [nzbId]]);
+    if (!result) {
+      throw new Error(`Failed to delete download ${id} from queue`);
+    }
+    logger.info(`Deleted queued download ${id} and its files (cancelled)`);
+    return 'deleted';
+  }
+
+  /**
    * Post-download cleanup: archive from NZBGet history.
    * Uses HistoryDelete to hide the item from visible history (preserves in hidden archive).
    * Analogous to SABnzbd's archive behavior.
@@ -422,9 +454,29 @@ export class NZBGetService implements IDownloadClient {
     }
   }
 
-  /** Not applicable for usenet clients */
+  /** NZBGet's category names in slot order; throws when they can't be read */
   async getCategories(): Promise<string[]> {
-    return [];
+    try {
+      const config = await this.rpc<NZBGetConfigItem[]>('config');
+      if (!Array.isArray(config)) throw new Error('no config returned');
+      const slot = (name: string) => parseInt(name.match(/^Category(\d+)\.Name$/)?.[1] || '0', 10);
+      return config
+        .filter((entry) => /^Category\d+\.Name$/.test(entry.Name))
+        .sort((a, b) => slot(a.Name) - slot(b.Name))
+        .map((entry) => entry.Value)
+        .filter(Boolean);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      logger.error('Failed to get categories', { error: message });
+      throw new Error(`Failed to get NZBGet categories: ${message}`);
+    }
+  }
+
+  /** The folder `category` writes jobs to, as NZBGet sees it; null when unknown, throws when unreadable */
+  async getCategoryFolder(category: string): Promise<string | null> {
+    const config = await this.rpc<NZBGetConfigItem[]>('config');
+    if (!Array.isArray(config)) throw new Error('no config returned');
+    return nzbgetCategoryFolder(config, category);
   }
 
   /** Not applicable for usenet clients */
@@ -453,6 +505,10 @@ export class NZBGetService implements IDownloadClient {
    * Lightweight: reads config, writes only if category is missing or path changed.
    */
   async ensureCategory(): Promise<void> {
+    if (!this.categoryOwned) {
+      logger.debug(`Category "${this.defaultCategory}" already existed in NZBGet; left as is`);
+      return;
+    }
     try {
       logger.debug('ensureCategory() called - syncing category with NZBGet');
 
@@ -570,7 +626,7 @@ export class NZBGetService implements IDownloadClient {
     categoryName: string
   ): { existingSlot: number | null; nextSlot: number } {
     let maxSlot = 0;
-    let existingSlot: number | null = null;
+    const slots = new Map<string, number>(); // name → slot
 
     for (const entry of config) {
       const match = entry.Name.match(/^Category(\d+)\.Name$/);
@@ -579,13 +635,13 @@ export class NZBGetService implements IDownloadClient {
         if (slot > maxSlot) {
           maxSlot = slot;
         }
-        if (entry.Value === categoryName) {
-          existingSlot = slot;
-        }
+        if (!slots.has(entry.Value)) slots.set(entry.Value, slot);
       }
     }
 
-    return { existingSlot, nextSlot: maxSlot + 1 };
+    // Exact name first, then any case (NZBGet matches categories case-insensitively)
+    const existing = findCategory([...slots.keys()], categoryName);
+    return { existingSlot: existing === null ? null : slots.get(existing)!, nextSlot: maxSlot + 1 };
   }
 
   /**
@@ -790,7 +846,7 @@ export class NZBGetService implements IDownloadClient {
    * Extract a usable filename for the NZB upload.
    * Tries Content-Disposition header first, then URL path, then falls back to a default.
    */
-  private extractNZBFilename(url: string, contentDisposition?: string): string {
+  private extractNZBFilename(url: string, contentDisposition?: string, releaseTitle?: string, serverType?: IndexerServerType): string {
     if (contentDisposition) {
       const match = contentDisposition.match(/filename[*]?=(?:UTF-8''|"?)([^";]+)/i);
       if (match?.[1]) {
@@ -801,6 +857,8 @@ export class NZBGetService implements IDownloadClient {
       }
     }
 
+    const newznabName = newznabNzbName(url, releaseTitle, serverType); // a Newznab install's t=get link: the release title
+    if (newznabName) return newznabName;
     try {
       const urlPath = new URL(url).pathname;
       const basename = urlPath.split('/').pop();

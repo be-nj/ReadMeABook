@@ -26,6 +26,7 @@ import {
   urlForLog,
   withApiKeyParam,
 } from '@/lib/utils/prowlarr-url';
+import type { IndexerServerType } from '@/lib/utils/indexer-server-type';
 
 const logger = RMABLogger.create('DownloadSource');
 
@@ -33,6 +34,8 @@ const logger = RMABLogger.create('DownloadSource');
 export interface SourceAuth {
   prowlarrBaseUrl: string;
   apiKey: string;
+  /** Which download-link shape may carry the key; absent means Prowlarr */
+  serverType?: IndexerServerType;
 }
 
 export interface FetchSourceOptions {
@@ -78,6 +81,13 @@ function originOf(url: string): string | null {
   return parseHttpUrl(url)?.origin ?? null;
 }
 
+/** First auth scheme word of a `WWW-Authenticate` value (`Basic realm="x"` gives `Basic`); nothing else */
+function authSchemeOf(header: unknown): string | undefined {
+  const value = Array.isArray(header) ? header[0] : header;
+  if (typeof value !== 'string') return undefined;
+  return /^\s*([A-Za-z][A-Za-z0-9._~+-]{0,31})(?=[\s,]|$)/.exec(value)?.[1];
+}
+
 /**
  * Fetch a .torrent/.nzb source URL, following up to MAX_SOURCE_REDIRECT_HOPS redirects.
  * Throws DownloadSourceError for an HTTP error status from the source.
@@ -106,10 +116,11 @@ export async function fetchDownloadSource(url: string, options: FetchSourceOptio
       throw new DownloadSourceTimeoutError(options.timeoutMs);
     }
 
-    const sendKey = !!auth && isProwlarrDownloadUrl(currentUrl, prowlarrBase);
+    const sendKey = !!auth && isProwlarrDownloadUrl(currentUrl, prowlarrBase, auth?.serverType);
     const requestUrl = sendKey ? withApiKeyParam(currentUrl, auth!.apiKey) : currentUrl;
     const headers: Record<string, string> = { 'User-Agent': RMAB_USER_AGENT };
-    if (sendKey) headers['X-Api-Key'] = auth!.apiKey;
+    // Prowlarr: header and param. A Newznab server takes the key as the `apikey` param only
+    if (sendKey && auth!.serverType !== 'newznab') headers['X-Api-Key'] = auth!.apiKey;
 
     let response;
     try {
@@ -149,11 +160,17 @@ export async function fetchDownloadSource(url: string, options: FetchSourceOptio
         currentUrl = nextUrl;
         continue;
       }
+      const onProwlarr = configuredBase !== null && originOf(currentUrl) === configuredBase.origin;
       throw new DownloadSourceError(
         `Grab failed: source returned HTTP ${status}`,
         status,
         urlForLog(currentUrl),
-        error
+        error,
+        {
+          hop: onProwlarr ? 'prowlarr' : hop > 0 ? 'redirect' : 'direct',
+          redirects: hop,
+          authScheme: authSchemeOf(error.response.headers?.['www-authenticate']),
+        }
       );
     }
 

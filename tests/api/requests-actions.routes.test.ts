@@ -93,6 +93,8 @@ describe('Request action routes', () => {
     vi.clearAllMocks();
     configServiceMock.getAudibleRegion.mockResolvedValue('us');
     configState.values.clear();
+    // The fetch-ebook gate reads its keys through the config service (ebookSourcesEnabled)
+    configServiceMock.get.mockImplementation(async (key: string) => configState.values.get(key) ?? null);
     authRequest = { user: { id: 'user-1', role: 'user' }, json: vi.fn() };
     requireAuthMock.mockImplementation((_req: any, handler: any) => handler(authRequest));
     prismaMock.configuration.findUnique.mockImplementation(
@@ -135,8 +137,9 @@ describe('Request action routes', () => {
       expect.objectContaining({ title: 'Title', author: 'Author', durationMinutes: 600 }),
       expect.any(Object)
     );
-    // Interactive search shows undersized releases too: only automatic search sets the size floor
+    // Interactive search shows undersized and Audible DRM releases too: only automatic search drops them
     expect(rankTorrentsMock.mock.calls[0][2]).not.toHaveProperty('minMBPerMinute');
+    expect(rankTorrentsMock.mock.calls[0][2]).not.toHaveProperty('rejectDrm');
   });
 
   it('performs interactive search without runtime when no ASIN', async () => {
@@ -209,7 +212,7 @@ describe('Request action routes', () => {
     expect(prowlarrMock.searchWithVariations).toHaveBeenCalledWith('Title', 'Author', {
       categories: [3030],
       indexerIds: [1],
-    }, { exactTitle: false });
+    }, { exactTitle: false }, expect.any(Object));
     expect(payload.results).toHaveLength(100);
     expect(payload.results[0]).toEqual(expect.objectContaining({ title: 'Best result', rank: 1 }));
     expect(payload.truncated).toBe(true);

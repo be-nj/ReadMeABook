@@ -13,6 +13,7 @@ const libraryServiceMock = vi.hoisted(() => ({
 }));
 const configMock = vi.hoisted(() => ({
   getBackendMode: vi.fn(),
+  getAudiobookshelfLibraryIds: vi.fn(),
   getMany: vi.fn(),
   get: vi.fn(),
 }));
@@ -191,11 +192,39 @@ describe('processPlexRecentlyAddedCheck', () => {
     );
   });
 
+  it('checks the library of every shelf (multi-library) and stores each item under its own', async () => {
+    configMock.getBackendMode.mockResolvedValue('audiobookshelf');
+    configMock.getAudiobookshelfLibraryIds.mockResolvedValue(['lib-en', 'lib-de']);
+    configMock.getMany.mockResolvedValue({
+      'audiobookshelf.server_url': 'http://abs',
+      'audiobookshelf.api_token': 'token',
+      'audiobookshelf.library_id': 'lib-en',
+    });
+    libraryServiceMock.getCoverCachingParams.mockResolvedValue({ backendBaseUrl: 'http://abs', authToken: 'token', backendMode: 'audiobookshelf' });
+    libraryServiceMock.getRecentlyAdded.mockImplementation(async (libraryId: string) => [
+      { id: `${libraryId}-1`, externalId: `${libraryId}-1`, title: `Book ${libraryId}`, author: 'A', asin: 'B000000001', addedAt: new Date() },
+    ]);
+    prismaMock.plexLibrary.findUnique.mockResolvedValue(null);
+    prismaMock.plexLibrary.create.mockImplementation(async ({ data }: { data: object }) => ({ id: 'row', ...data }));
+    prismaMock.plexLibrary.findMany.mockResolvedValue([]);
+    prismaMock.request.findMany.mockResolvedValue([]);
+
+    const { processPlexRecentlyAddedCheck } = await import('@/lib/processors/plex-recently-added.processor');
+    const result = await processPlexRecentlyAddedCheck({ jobId: 'job-multi' });
+
+    expect(result.newCount).toBe(2);
+    expect(prismaMock.plexLibrary.create.mock.calls.map(([a]: any[]) => [a.data.plexGuid, a.data.plexLibraryId])).toEqual([
+      ['lib-en-1', 'lib-en'],
+      ['lib-de-1', 'lib-de'],
+    ]);
+  });
+
   it('matches requests without re-triggering ABS metadata match for audiobookshelf', async () => {
     const matcher = await import('@/lib/utils/audiobook-matcher');
     const absApi = await import('@/lib/services/audiobookshelf/api');
 
     configMock.getBackendMode.mockResolvedValue('audiobookshelf');
+    configMock.getAudiobookshelfLibraryIds.mockResolvedValue(['abs-lib']);
     configMock.getMany.mockResolvedValue({
       'audiobookshelf.server_url': 'http://abs',
       'audiobookshelf.api_token': 'token',
@@ -248,7 +277,8 @@ describe('processPlexRecentlyAddedCheck', () => {
       author: 'Author A',
     });
     prismaMock.audiobook.update.mockResolvedValue({});
-    prismaMock.request.update.mockResolvedValue({});
+    // The match completes the request with a compare-and-set: one row for this request id
+    prismaMock.request.updateMany.mockImplementation(async (a: { where: { id?: string } }) => ({ count: a.where.id ? 1 : 0 }));
 
     const { processPlexRecentlyAddedCheck } = await import('@/lib/processors/plex-recently-added.processor');
     const result = await processPlexRecentlyAddedCheck({ jobId: 'job-3' });
@@ -259,8 +289,9 @@ describe('processPlexRecentlyAddedCheck', () => {
         data: expect.objectContaining({ absItemId: 'abs-item-1' }),
       })
     );
-    expect(prismaMock.request.update).toHaveBeenCalledWith(
+    expect(prismaMock.request.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
+        where: { id: 'req-1', status: { notIn: ['available', 'cancelled', 'denied', 'awaiting_approval'] } },
         data: expect.objectContaining({ status: 'available' }),
       })
     );
@@ -271,6 +302,7 @@ describe('processPlexRecentlyAddedCheck', () => {
   describe('Audiobookshelf items without ASIN (real match helper, api.ts mocked)', () => {
     async function setupAbs(items: any[]) {
       configMock.getBackendMode.mockResolvedValue('audiobookshelf');
+      configMock.getAudiobookshelfLibraryIds.mockResolvedValue(['abs-lib']);
       configMock.getMany.mockResolvedValue({
         'audiobookshelf.server_url': 'http://abs',
         'audiobookshelf.api_token': 'token',

@@ -2,8 +2,9 @@
  * Component: One-time Application Initialization (runs inside the init route)
  * Documentation: documentation/backend/services/scheduler.md
  *
- * Readiness check (database + Redis), then credential migration and scheduler
- * start. Runs at most once per process; concurrent callers share one run.
+ * Readiness check (database + Redis), then credential migration, the merge
+ * progress reset (#216) and scheduler start, then the Discord bot start in the
+ * background (not awaited). Runs at most once per process; concurrent callers share one run.
  */
 
 import Redis from 'ioredis';
@@ -13,6 +14,8 @@ import { runCredentialMigration } from '@/lib/services/credential-migration.serv
 import { RMABLogger } from '@/lib/utils/logger';
 import { STARTUP_REDIS_PING_TIMEOUT_MS } from '@/lib/constants/startup';
 import { processSingleton } from '@/lib/utils/process-singleton';
+import { resetInterruptedMergeProgress } from '@/lib/utils/merge-progress';
+import { startDiscordBotInBackground } from '@/lib/services/discord/discord-runtime';
 
 const logger = RMABLogger.create('Startup');
 
@@ -21,6 +24,8 @@ export type AppInitOutcome = 'initialized' | 'already-initialized' | 'not-ready'
 interface InitState {
   done: boolean;
   inFlight?: Promise<AppInitOutcome>;
+  /** The merge progress reset ran (once per process: on a retried init a merge may be running). */
+  mergeResetDone?: boolean;
 }
 
 function state(): InitState {
@@ -82,14 +87,29 @@ async function redisReady(): Promise<boolean> {
   }
 }
 
+/** A chapter merge cut by the restart left its request below 100: reset it (non-fatal, once per process). */
+async function resetMergeProgressAfterRestart(): Promise<void> {
+  if (state().mergeResetDone) return;
+  state().mergeResetDone = true;
+  try {
+    const count = await resetInterruptedMergeProgress();
+    if (count > 0) logger.info(`Reset merge progress on ${count} processing request(s) cut by the restart`);
+  } catch (error) {
+    logger.warn('Could not reset merge progress after restart', { error: error instanceof Error ? error.message : String(error) });
+  }
+}
+
 async function runInit(): Promise<AppInitOutcome> {
   if (!(await databaseReady()) || !(await redisReady())) return 'not-ready';
   try {
     logger.info('Initializing application services...');
     await runCredentialMigration();
+    await resetMergeProgressAfterRestart();
     await getSchedulerService().start();
     state().done = true;
     logger.info('Application services initialized successfully');
+    // Not awaited: a slow or unreachable Discord never delays the init route's answer
+    startDiscordBotInBackground();
     return 'initialized';
   } catch (error) {
     logger.error('Failed to initialize services', { error: error instanceof Error ? error.message : String(error) });

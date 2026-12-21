@@ -6,6 +6,7 @@
 import path from 'path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { QBittorrentService, getQBittorrentService, invalidateQBittorrentService } from '@/lib/integrations/qbittorrent.service';
+import { INVALID_TORRENT_FILE } from '@/lib/integrations/torrent-file-check';
 import { DownloadSourceError } from '@/lib/interfaces/download-client.interface';
 
 const clientMock = vi.hoisted(() => ({
@@ -187,6 +188,29 @@ describe('QBittorrentService', () => {
         progress: 0.3, downloaded: 300, size: 1000, dlspeed: 0, eta: 0, state: 'pausedDL',
       } as any);
       expect(progress.state).toBe('paused');
+    });
+  });
+
+  describe('errorMessage for the failed states (#332)', () => {
+    it.each([
+      ['missingFiles', 'qBittorrent reports the files are missing (missingFiles)'],
+      ['error', 'qBittorrent reported an error'],
+      ['downloading', undefined],
+    ])('%s -> %s', async (state, errorMessage) => {
+      const service = new QBittorrentService('http://qb', 'user', 'pass');
+      (service as any).cookie = 'SID=failed';
+      clientMock.get.mockResolvedValueOnce({
+        data: [{
+          hash: 'abc123', name: 'Audiobook', size: 1000, progress: 0.4,
+          dlspeed: 0, upspeed: 0, downloaded: 400, uploaded: 0,
+          eta: 0, state, category: 'readmeabook', tags: '',
+          save_path: '/downloads', completion_on: 0, added_on: 1699000000,
+        }],
+      });
+
+      const info = await service.getDownload('abc123');
+
+      expect(info!.errorMessage).toBe(errorMessage);
     });
   });
 
@@ -559,7 +583,7 @@ describe('QBittorrentService', () => {
   it('reports a magnet already in the client as taken over and sends no add', async () => {
     const service = new QBittorrentService('http://qb', 'user', 'pass');
     (service as any).cookie = 'SID=dup';
-    vi.spyOn(service as any, 'ensureCategory').mockResolvedValue(true);
+    vi.spyOn(service as any, 'ensureCategory').mockImplementation(async (name: unknown) => name);
     vi.spyOn(service as any, 'getTorrent').mockResolvedValue({ hash: 'existing' });
 
     const result = await service.addTorrent('magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567');
@@ -571,9 +595,9 @@ describe('QBittorrentService', () => {
   it('reports a .torrent already in the client as taken over and sends no add', async () => {
     const service = new QBittorrentService('http://qb', 'user', 'pass');
     (service as any).cookie = 'SID=dup';
-    vi.spyOn(service as any, 'ensureCategory').mockResolvedValue(true);
+    vi.spyOn(service as any, 'ensureCategory').mockImplementation(async (name: unknown) => name);
     vi.spyOn(service as any, 'getTorrent').mockResolvedValue({ hash: 'hash-1' });
-    axiosMock.get.mockResolvedValueOnce({ data: Buffer.from('torrent') });
+    axiosMock.get.mockResolvedValueOnce({ data: Buffer.from('d4:infod4:name4:Bookee') });
     parseTorrentMock.mockResolvedValueOnce({ infoHash: 'hash-1', name: 'Book' });
 
     const result = await service.addTorrent('http://example.com/file.torrent');
@@ -585,7 +609,7 @@ describe('QBittorrentService', () => {
   it('adds magnet links when not already present', async () => {
     const service = new QBittorrentService('http://qb', 'user', 'pass');
     (service as any).cookie = 'SID=add';
-    vi.spyOn(service as any, 'ensureCategory').mockResolvedValue(true);
+    vi.spyOn(service as any, 'ensureCategory').mockImplementation(async (name: unknown) => name);
     clientMock.get.mockResolvedValue({ status: 200, data: [] }); // lookups by ID and the full list: absent
     clientMock.post.mockResolvedValue({ data: 'Ok.' });
 
@@ -631,7 +655,7 @@ describe('QBittorrentService', () => {
     const service = new QBittorrentService('http://qb', 'user', 'pass');
     (service as any).cookie = 'SID=old';
 
-    vi.spyOn(service as any, 'ensureCategory').mockResolvedValue(true);
+    vi.spyOn(service as any, 'ensureCategory').mockImplementation(async (name: unknown) => name);
     const loginSpy = vi.spyOn(service, 'login').mockResolvedValue();
     const addMagnetSpy = vi.spyOn(service as any, 'addMagnetLink')
       .mockRejectedValueOnce({ isAxiosError: true, response: { status: 403 } })
@@ -647,7 +671,7 @@ describe('QBittorrentService', () => {
   it('follows redirect to magnet link when downloading torrent files', async () => {
     const service = new QBittorrentService('http://qb', 'user', 'pass');
     (service as any).cookie = 'SID=redir';
-    vi.spyOn(service as any, 'ensureCategory').mockResolvedValue(true);
+    vi.spyOn(service as any, 'ensureCategory').mockImplementation(async (name: unknown) => name);
     const addMagnetSpy = vi.spyOn(service as any, 'addMagnetLink').mockResolvedValue('redirect-hash');
 
     axiosMock.get.mockRejectedValueOnce({
@@ -664,7 +688,7 @@ describe('QBittorrentService', () => {
   it('treats magnet response bodies as magnet links', async () => {
     const service = new QBittorrentService('http://qb', 'user', 'pass');
     (service as any).cookie = 'SID=body';
-    vi.spyOn(service as any, 'ensureCategory').mockResolvedValue(true);
+    vi.spyOn(service as any, 'ensureCategory').mockImplementation(async (name: unknown) => name);
     const addMagnetSpy = vi.spyOn(service as any, 'addMagnetLink').mockResolvedValue('body-hash');
 
     axiosMock.get.mockResolvedValueOnce({
@@ -681,10 +705,10 @@ describe('QBittorrentService', () => {
   it('adds torrent files after parsing successfully', async () => {
     const service = new QBittorrentService('http://qb', 'user', 'pass');
     (service as any).cookie = 'SID=ok';
-    vi.spyOn(service as any, 'ensureCategory').mockResolvedValue(true);
+    vi.spyOn(service as any, 'ensureCategory').mockImplementation(async (name: unknown) => name);
     clientMock.get.mockResolvedValue({ status: 200, data: [] });
 
-    axiosMock.get.mockResolvedValueOnce({ data: Buffer.from('torrent') });
+    axiosMock.get.mockResolvedValueOnce({ data: Buffer.from('d4:infod4:name4:Bookee') });
     parseTorrentMock.mockResolvedValueOnce({ infoHash: 'hash-1', name: 'Book' });
     clientMock.post.mockResolvedValue({ data: 'Ok.' });
 
@@ -701,7 +725,7 @@ describe('QBittorrentService', () => {
   it('preserves upstream HTTP status and forwards source headers', async () => {
     const service = new QBittorrentService('http://qb', 'user', 'pass');
     (service as any).cookie = 'SID=source-error';
-    vi.spyOn(service as any, 'ensureCategory').mockResolvedValue(true);
+    vi.spyOn(service as any, 'ensureCategory').mockImplementation(async (name: unknown) => name);
 
     axiosMock.get.mockRejectedValueOnce({
       isAxiosError: true,
@@ -741,7 +765,7 @@ describe('QBittorrentService', () => {
   it('throws when torrent file parsing fails directly', async () => {
     const service = new QBittorrentService('http://qb', 'user', 'pass');
 
-    axiosMock.get.mockResolvedValueOnce({ data: Buffer.from('torrent') });
+    axiosMock.get.mockResolvedValueOnce({ data: Buffer.from('d4:infod4:name4:Bookee') });
     parseTorrentMock.mockRejectedValueOnce(new Error('bad torrent'));
 
     await expect(
@@ -749,10 +773,22 @@ describe('QBittorrentService', () => {
     ).rejects.toThrow('Invalid .torrent file - failed to parse');
   });
 
+  it('a file that fails the check never reaches the parser', async () => {
+    const service = new QBittorrentService('http://qb', 'user', 'pass');
+
+    axiosMock.get.mockResolvedValueOnce({ data: Buffer.from('l4:spame') }); // a top-level list
+    const addTorrentFile = (service as unknown as { addTorrentFile: (url: string, category: string) => Promise<unknown> })
+      .addTorrentFile.bind(service);
+
+    await expect(addTorrentFile('http://example.com/file.torrent', 'readmeabook')).rejects.toThrow(INVALID_TORRENT_FILE);
+    expect(parseTorrentMock).not.toHaveBeenCalled();
+    expect(clientMock.post).not.toHaveBeenCalled();
+  });
+
   it('throws when torrent file has no info hash', async () => {
     const service = new QBittorrentService('http://qb', 'user', 'pass');
 
-    axiosMock.get.mockResolvedValueOnce({ data: Buffer.from('torrent') });
+    axiosMock.get.mockResolvedValueOnce({ data: Buffer.from('d4:infod4:name4:Bookee') });
     parseTorrentMock.mockResolvedValueOnce({ infoHash: null });
 
     await expect(
@@ -765,7 +801,7 @@ describe('QBittorrentService', () => {
     (service as any).cookie = 'SID=reject';
     clientMock.get.mockResolvedValue({ status: 200, data: [] });
 
-    axiosMock.get.mockResolvedValueOnce({ data: Buffer.from('torrent') });
+    axiosMock.get.mockResolvedValueOnce({ data: Buffer.from('d4:infod4:name4:Bookee') });
     parseTorrentMock.mockResolvedValueOnce({ infoHash: 'hash-2', name: 'Book' });
     clientMock.post.mockResolvedValue({ data: 'Nope' });
 
@@ -777,9 +813,9 @@ describe('QBittorrentService', () => {
   it('throws when torrent parsing fails', async () => {
     const service = new QBittorrentService('http://qb', 'user', 'pass');
     (service as any).cookie = 'SID=parse';
-    vi.spyOn(service as any, 'ensureCategory').mockResolvedValue(true);
+    vi.spyOn(service as any, 'ensureCategory').mockImplementation(async (name: unknown) => name);
 
-    axiosMock.get.mockResolvedValueOnce({ data: Buffer.from('not-a-torrent') });
+    axiosMock.get.mockResolvedValueOnce({ data: Buffer.from('d4:infod4:name4:Bookee') });
     parseTorrentMock.mockRejectedValueOnce(new Error('bad torrent'));
 
     await expect(service.addTorrent('http://example.com/file.torrent')).rejects.toThrow(
@@ -812,7 +848,7 @@ describe('QBittorrentService', () => {
       response: { status: 500 },
     });
 
-    await expect((service as any).ensureCategory('readmeabook')).resolves.toBe(false);
+    await expect((service as any).ensureCategory('readmeabook')).resolves.toBeNull();
   });
 
   it('updates category when save path mismatches', async () => {
@@ -1339,7 +1375,7 @@ describe('QBittorrentService', () => {
 
     it('addTorrent does not attempt re-login on 403 when auth-optional', async () => {
       const service = new QBittorrentService('http://qb', '', '');
-      vi.spyOn(service as any, 'ensureCategory').mockResolvedValue(true);
+      vi.spyOn(service as any, 'ensureCategory').mockImplementation(async (name: unknown) => name);
       const loginSpy = vi.spyOn(service, 'login');
       vi.spyOn(service as any, 'addMagnetLink').mockRejectedValueOnce({
         isAxiosError: true,

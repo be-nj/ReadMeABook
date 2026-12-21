@@ -5,10 +5,11 @@
 
 'use client';
 
-import { useRef, useEffect, useCallback } from 'react';
+import { useRef, useEffect, useCallback, useState } from 'react';
 import useSWR from 'swr';
 import useSWRInfinite from 'swr/infinite';
 import { authenticatedFetcher } from '@/lib/utils/api';
+import { searchQueryString, type SearchFilters } from '@/lib/utils/search-filters';
 
 export interface Audiobook {
   asin: string;
@@ -30,6 +31,7 @@ export interface Audiobook {
   dbId?: string | null;
   isRequested?: boolean;  // Set if ANY user has requested this audiobook
   requestStatus?: string | null;  // Status of request (if any)
+  libraryAccess?: 'request' | 'requested' | 'denied';  // Own ASIN in the library, ABS requester tags on: may ask for access / asked / denied (absent otherwise)
   requestId?: string | null;  // ID of request (if any)
   requestedByUserId?: string | null;  // User id who requested (populated by audiobook-matcher; used to gate own-request interactive-search routing)
   requestedByUsername?: string | null;  // Username who requested (only if not current user)
@@ -84,23 +86,23 @@ export interface SearchScope {
   region?: string;
 }
 
-export function useSearch(query: string, scope: SearchScope | string = {}) {
-  const normalizedScope: SearchScope = typeof scope === 'string' ? { region: scope } : scope;
-  const scopeParam = normalizedScope.region
-    ? `&region=${encodeURIComponent(normalizedScope.region)}`
-    : normalizedScope.shelf
-      ? `&shelf=${encodeURIComponent(normalizedScope.shelf)}`
+export function useSearch(query: string, filters: SearchFilters = {}, scope: SearchScope = {}) {
+  // One string for the query, filters and scope: it keys every page and a change resets paging.
+  // The scope alone is nothing to search for.
+  const search = searchQueryString(query, filters);
+  const scopeParam = scope.region
+    ? `&region=${encodeURIComponent(scope.region)}`
+    : scope.shelf
+      ? `&shelf=${encodeURIComponent(scope.shelf)}`
       : '';
-  const prevQueryRef = useRef(query);
-  const prevRegionRef = useRef(scopeParam);
-  const regionParam = scopeParam;
+  const params = search && `${search}${scopeParam}`;
+  const prevParamsRef = useRef(params);
 
   const { data, error, size, setSize, isLoading, isValidating } = useSWRInfinite(
     (pageIndex, prevPageData) => {
-      if (!query || query.length === 0) return null;
-      if (pageIndex === 0) return `/api/audiobooks/search?q=${encodeURIComponent(query)}&page=1${regionParam}`;
-      if (!prevPageData?.hasMore) return null;
-      return `/api/audiobooks/search?q=${encodeURIComponent(query)}&page=${pageIndex + 1}${regionParam}`;
+      if (!params) return null;
+      if (pageIndex > 0 && !prevPageData?.hasMore) return null;
+      return `/api/audiobooks/search?${params}&page=${pageIndex + 1}`;
     },
     authenticatedFetcher,
     {
@@ -110,44 +112,74 @@ export function useSearch(query: string, scope: SearchScope | string = {}) {
     }
   );
 
-  // Reset to page 1 when query or scope changes
+  // Reset to page 1 when the query or a filter changes
   useEffect(() => {
-    if (query !== prevQueryRef.current || scopeParam !== prevRegionRef.current) {
-      prevQueryRef.current = query;
-      prevRegionRef.current = scopeParam;
+    if (params !== prevParamsRef.current) {
+      prevParamsRef.current = params;
       setSize(1);
     }
-  }, [query, scopeParam, setSize]);
+  }, [params, setSize]);
 
   const results = data ? dedupeByAsin(data.flatMap(page => page?.results || [])) : [];
   const totalResults = data?.[0]?.totalResults || 0;
   const hasMore = !!(data && data.length > 0 && data[data.length - 1]?.hasMore);
-  const isLoadingInitial = !data && !error && !!query;
+  const isLoadingInitial = !data && !error && !!params;
   const isLoadingMore = !!(data && typeof data[size - 1] === 'undefined' && isValidating);
 
+  // Admin language filter on (the response carries hiddenCount): a page can hold no
+  // results while Audible has more. Load past it without a click, at most
+  // MAX_AUTO_PAGE_LOADS pages in a row per query or click; then the Load more bar shows.
+  const lastPage = data?.[data.length - 1];
+  const filterLanguage: string | undefined = data?.find(page => page?.filterLanguage)?.filterLanguage;
+  const hiddenCount = data ? data.reduce((sum, page) => sum + (page?.hiddenCount ?? 0), 0) : 0;
+  // Pages the user asked for: page 1 of the search, plus each click. The rest were automatic.
+  const [userPages, setUserPages] = useState({ params, pages: 1 });
+  const autoCount = size - (userPages.params === params ? userPages.pages : 1);
+  const emptyPageWithMore = !!(lastPage?.hasMore && lastPage.hiddenCount !== undefined && (lastPage.results?.length ?? 0) === 0 && !error);
+  const skippingEmptyPage = emptyPageWithMore && autoCount < MAX_AUTO_PAGE_LOADS;
+  const loadedPages = data?.length ?? 0;
+  useEffect(() => {
+    if (skippingEmptyPage && loadedPages === size && !isValidating) setSize(loadedPages + 1);
+  }, [skippingEmptyPage, loadedPages, size, isValidating, setSize]);
+
   const loadMore = useCallback(() => {
+    setUserPages({ params, pages: size + 1 });
     setSize(prev => prev + 1);
-  }, [setSize]);
+  }, [params, size, setSize]);
 
   return {
     results,
     totalResults,
     hasMore,
     isLoading: isLoadingInitial,
-    isLoadingMore,
+    isLoadingMore: isLoadingMore || skippingEmptyPage,
     loadMore,
     error,
+    /** Set only while the admin language filter is on */
+    filterLanguage,
+    hiddenCount,
   };
 }
 
-export function useAudiobookDetails(asin: string | null, region?: string) {
+/** Pages loaded in a row, without a click, past pages the language filter emptied */
+export const MAX_AUTO_PAGE_LOADS = 4;
+
+/**
+ * `retryOnError: false` turns off SWR's retry after a failed lookup (default: SWR retries).
+ * `region`: the Audible store the ASIN came from, tried first (ASINs are store-specific).
+ */
+export function useAudiobookDetails(
+  asin: string | null,
+  { retryOnError = true, region }: { retryOnError?: boolean; region?: string } = {},
+) {
   const regionParam = region ? `?region=${encodeURIComponent(region)}` : '';
   const endpoint = asin ? `/api/audiobooks/${asin}${regionParam}` : null;
 
   const { data, error, isLoading } = useSWR(endpoint, authenticatedFetcher, {
     revalidateOnFocus: false,
     dedupingInterval: 300000, // Cache for 5 minutes
-    errorRetryCount: 2, // Transient upstream (Audnexus/Audible) misses: retry briefly, not for 5 min
+    // Transient upstream (Audnexus/Audible) misses: retry briefly, not for 5 min
+    ...(retryOnError ? { errorRetryCount: 2 } : { shouldRetryOnError: false }),
   });
 
   return {

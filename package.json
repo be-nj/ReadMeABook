@@ -1,6 +1,6 @@
 {
   "name": "readmeabook",
-  "version": "1.2.12",
+  "version": "1.4.0",
   "private": true,
   "scripts": {
     "dev": "next dev",
@@ -17,7 +17,7 @@
     "rmab:recover": "node scripts/recover-credentials.js",
     "e2e": "node e2e/run.mjs",
     "e2e:unit": "node e2e/run.mjs unit",
-    "e2e:selftest": "node --test e2e/fake-arr/test/fake-arr.test.mjs e2e/fixtures/test/generate.test.mjs e2e/fake-arr/test/egress-proxy.test.mjs e2e/fake-arr/test/metadata.test.mjs e2e/lib/test/fetch-image.test.mjs e2e/lib/test/args.test.mjs e2e/lib/test/exec-bridge.test.mjs"
+    "e2e:selftest": "node --test e2e/fake-arr/test/fake-arr.test.mjs e2e/fake-arr/test/newznab.test.mjs e2e/fixtures/test/generate.test.mjs e2e/fake-arr/test/egress-proxy.test.mjs e2e/fake-arr/test/metadata.test.mjs e2e/lib/test/fetch-image.test.mjs e2e/lib/test/args.test.mjs e2e/lib/test/exec-bridge.test.mjs e2e/lib/test/stop-flow.test.mjs e2e/lib/test/phase-result.test.mjs e2e/lib/test/downgrade-flow.test.mjs"
   },
   "dependencies": {
     "@heroicons/react": "^2.2.0",
@@ -25,17 +25,18 @@
     "@types/archiver": "^8.0.0",
     "adm-zip": "^0.6.1",
     "archiver": "^8.0.0",
-    "axios": "^1.20.0",
+    "axios": "^1.21.0",
     "bcrypt": "^6.0.0",
     "bull": "^4.12.0",
     "cheerio": "^1.2.0",
     "clsx": "^2.1.1",
     "date-fns": "^4.4.0",
+    "discord.js": "14.28.1",
     "fast-xml-parser": "^5.11.2",
     "form-data": "^4.0.4",
     "ioredis": "^5.11.1",
     "jsonwebtoken": "^9.0.3",
-    "next": "16.4.2",
+    "next": "16.4.6",
     "openid-client": "^4.9.1",
     "parse-torrent": "^11.0.24",
     "react": "19.3.1",
@@ -62,7 +63,7 @@
     "@types/xml2js": "^0.4.14",
     "@vitest/coverage-v8": "^4.0.17",
     "eslint": "^9",
-    "eslint-config-next": "16.4.2",
+    "eslint-config-next": "16.4.6",
     "jsdom": "^29.1.1",
     "prisma": "^6.19.3",
     "tailwindcss": "^4",

@@ -17,12 +17,12 @@ import {
   isSameEntry,
   UnsafeDeleteError,
 } from '../utils/delete-guard';
-import { getMediaDir } from '../utils/media-dir';
+import { getMediaDir, parseShelfMediaDirs } from '../utils/media-dir';
 
 const BOOKDROP_PATH = '/bookdrop';
 
 export type GuardRoots = Omit<DeleteGuardContext, 'targetPath' | 'allowMediaSources'> & {
-  /** Roots that may bound the parent sweep: media_dir, download_dir, client custom paths, bookdrop. */
+  /** Roots that may bound the parent sweep: media_dir, the shelves' media folders, download_dir, client custom paths, bookdrop. */
   sweepRoots: string[];
   /** Client mapped local paths (also in downloadRoots); never used to bound the parent sweep. */
   mappedRoots: string[];
@@ -46,7 +46,7 @@ async function readConfigStrict(key: string): Promise<string | null> {
 }
 
 /**
- * Collect the roots the delete guard protects: media dir, global download_dir,
+ * Collect the roots the delete guard protects: media dir, each shelf's media folder, global download_dir,
  * each client's download_dir/customPath, each client's mapped localPath, the
  * legacy single-client mapped path, and the bookdrop mount.
  *
@@ -57,8 +57,9 @@ export async function collectGuardRoots(): Promise<GuardRoots> {
   try {
     const downloadDir = (await readConfigStrict('download_dir')) || '/downloads';
     const mediaDir = await getMediaDir();
+    const shelfMediaDirs = parseShelfMediaDirs(await readConfigStrict('audiobookshelf.shelves')).filter((dir) => dir !== mediaDir);
     const downloadRoots = new Set<string>([downloadDir]);
-    const sweepRoots = new Set<string>([mediaDir, downloadDir, BOOKDROP_PATH]);
+    const sweepRoots = new Set<string>([mediaDir, ...shelfMediaDirs, downloadDir, BOOKDROP_PATH]);
     const mappedRoots = new Set<string>();
 
     const clientsJson = await readConfigStrict('download_clients');
@@ -86,7 +87,7 @@ export async function collectGuardRoots(): Promise<GuardRoots> {
     }
 
     // A filesystem root as any configured root would make every path "inside" it
-    for (const root of [mediaDir, ...downloadRoots]) {
+    for (const root of [mediaDir, ...shelfMediaDirs, ...downloadRoots]) {
       if (isFilesystemRoot(root)) {
         throw new Error(`configured root ${root} is a filesystem root`);
       }
@@ -94,6 +95,7 @@ export async function collectGuardRoots(): Promise<GuardRoots> {
 
     return {
       mediaDir,
+      ...(shelfMediaDirs.length > 0 && { shelfMediaDirs }),
       downloadRoots: [...downloadRoots],
       otherRoots: [BOOKDROP_PATH],
       sweepRoots: [...sweepRoots],

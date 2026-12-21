@@ -11,10 +11,12 @@ import { promisify } from 'util';
 import path from 'path';
 import fs from 'fs/promises';
 import { probeAudioContent } from './audio-content';
+import { appendStderrTail, ffmpegFailureReason } from './ffmpeg-stderr';
 import { checkMergedOutput, measureChapterContent, sameDecodedFormat, verifyMergedContent } from './merge-verification';
 import { RMABLogger } from './logger';
 import { CHAPTER_MERGE_FORMATS } from '../constants/audio-formats';
 import { ffmpegRemuxTimeoutMs } from './metadata-tagger';
+import { movieTimescaleArgs } from './mp4-movie-timescale';
 
 // Media tools run via execFile/spawn with argv arrays (never a shell): file
 // names come from downloads and import folders and are untrusted.
@@ -33,10 +35,13 @@ const CHAPTER_PATTERNS = [
   /track\s*(\d+)/i,           // "Track 1.mp3"
 ];
 
+// A "Chapter N" tag: generic in a file name, but kept as a file's own title when the set allows
+const NUMBERED_CHAPTER_TITLE_PATTERN = /^chapter\s*(\d+)$/i;
+
 // Generic title patterns to ignore when extracting chapter names
 const GENERIC_TITLE_PATTERNS = [
   /^track\s*\d+$/i,
-  /^chapter\s*\d+$/i,
+  NUMBERED_CHAPTER_TITLE_PATTERN,
   /^\d+$/,
   /^part\s*\d+$/i,
 ];
@@ -67,6 +72,12 @@ export interface MergeOptions {
   year?: number;
   outputPath: string; // ASIN: added by the organizer to the file it places (ffmpeg drops it)
   dirMode?: number;
+  /**
+   * Merge progress (#216): 0 as ffmpeg starts, each whole-percent change while it
+   * runs (capped at 99), then 100 once it has exited (on every exit path). Never
+   * called when the chapters' total duration is unknown. A throw is ignored.
+   */
+  onProgress?: (percent: number) => void;
 }
 
 export interface MergeResult {
@@ -234,9 +245,10 @@ function extractChapterNameFromFilename(filename: string): string | null {
 }
 
 /**
- * Get chapter title with priority: filename > metadata (if not book title) > fallback
+ * Get chapter title with priority: filename > metadata (if not book title) > fallback.
+ * `keepNumbered` also keeps an embedded "Chapter N" tag (analyzeChapterFiles decides per set).
  */
-function getChapterTitle(file: ChapterFile, index: number): string {
+function getChapterTitle(file: ChapterFile, index: number, keepNumbered = false): string {
   // Priority 1: Extract from filename (most reliable for chapter-specific names)
   const extracted = extractChapterNameFromFilename(file.filename);
   if (extracted) {
@@ -244,12 +256,27 @@ function getChapterTitle(file: ChapterFile, index: number): string {
   }
 
   // Priority 2: Title metadata (only if meaningful AND not the book title)
-  if (file.titleMetadata && !file.titleIsBookTitle && !isGenericTitle(file.titleMetadata)) {
-    return file.titleMetadata;
+  const title = file.titleMetadata;
+  if (title && !file.titleIsBookTitle &&
+      (!isGenericTitle(title) || (keepNumbered && NUMBERED_CHAPTER_TITLE_PATTERN.test(title.trim())))) {
+    return title;
   }
 
   // Priority 3: Fallback to "Chapter X"
   return `Chapter ${index + 1}`;
+}
+
+/** First title that repeats in the set, compared case- and space-folded ("Chapter 01" = "chapter 1"). */
+function firstRepeatedTitle(titles: string[]): string | null {
+  const seen = new Set<string>();
+  for (const title of titles) {
+    const folded = title.trim().replace(/\s+/g, ' ').toLowerCase();
+    const number = folded.match(NUMBERED_CHAPTER_TITLE_PATTERN);
+    const key = number ? `chapter ${parseInt(number[1], 10)}` : folded;
+    if (seen.has(key)) return title;
+    seen.add(key);
+  }
+  return null;
 }
 
 /**
@@ -341,10 +368,20 @@ export async function analyzeChapterFiles(filePaths: string[], logger?: RMABLogg
   const orderedFiles = keepOrder ? files : await chooseChapterOrder(files, logger);
   if (keepOrder) await logger?.info(`Using the multi-disc import order for ${orderedFiles.length} chapters`);
 
-  // Compute chapter titles
-  for (let i = 0; i < orderedFiles.length; i++) {
-    orderedFiles[i].chapterTitle = getChapterTitle(orderedFiles[i], i);
+  // Compute chapter titles. Embedded "Chapter N" tags are kept only when every title in the set
+  // stays distinct; repeated tags (per-disc "Chapter 1", an untagged intro) use position numbering.
+  const numbered = orderedFiles.map((f, i) => getChapterTitle(f, i, true));
+  const positional = orderedFiles.map((f, i) => getChapterTitle(f, i));
+  const taggedCount = orderedFiles.filter((f, i) =>
+    numbered[i] === f.titleMetadata && NUMBERED_CHAPTER_TITLE_PATTERN.test(numbered[i].trim())).length;
+  const repeated = taggedCount > 0 ? firstRepeatedTitle(numbered) : null;
+  if (taggedCount > 0) {
+    await logger?.info(repeated === null
+      ? `Chapter titles: keeping ${taggedCount} embedded "Chapter N" title(s) (every title in the set is distinct)`
+      : `Chapter titles: "${repeated}" repeats across the set - dropping embedded "Chapter N" titles, numbering chapters by position`);
   }
+  const titles = taggedCount > 0 && repeated === null ? numbered : positional;
+  orderedFiles.forEach((f, i) => { f.chapterTitle = titles[i]; });
 
   // Log sample chapter titles
   const sampleTitles = orderedFiles.slice(0, 3).map((f, i) => `Ch${i + 1}: "${f.chapterTitle}"`);
@@ -491,21 +528,33 @@ async function checkLibFdkAac(): Promise<boolean> {
   }
 }
 
+/** Calls a merge progress callback; a throw from it never fails the merge. */
+function notifyProgress(onProgress: ((percent: number) => void) | undefined, percent: number): void {
+  try {
+    onProgress?.(percent);
+  } catch {
+    // The callback reports to the UI only
+  }
+}
+
 /**
- * Execute FFmpeg (argv array, no shell) with real-time progress logging
+ * Execute FFmpeg (argv array, no shell) with real-time progress logging.
+ * `onProgress` gets each whole-percent change of `time=` (capped at 99).
  */
 async function executeFFmpegWithProgress(
   args: string[],
   timeout: number,
   expectedDuration: number, // milliseconds
-  logger?: RMABLogger
+  logger?: RMABLogger,
+  onProgress?: (percent: number) => void
 ): Promise<void> {
   return new Promise((resolve, reject) => {
     const ffmpeg = spawn('ffmpeg', args);
 
-    let stderrBuffer = '';
+    let stderrBuffer = ''; // the tail only (appendStderrTail): a long encode prints for hours
     let lastProgressLog = Date.now();
     let lastProgressPercent = 0;
+    let lastReportedPercent = -1;
 
     // Set timeout
     const timeoutHandle = setTimeout(() => {
@@ -516,11 +565,11 @@ async function executeFFmpegWithProgress(
     // Capture stderr for progress and errors
     ffmpeg.stderr.on('data', (data) => {
       const output = data.toString();
-      stderrBuffer += output;
+      stderrBuffer = appendStderrTail(stderrBuffer, output);
 
-      // Parse FFmpeg progress output
+      // Parse FFmpeg progress output (the newest stats line of the chunk; hours may exceed 99)
       // Format: frame=... fps=... q=... size=... time=HH:MM:SS.MS bitrate=... speed=...
-      const timeMatch = output.match(/time=(\d{2}):(\d{2}):(\d{2})\.(\d{2})/);
+      const timeMatch = [...output.matchAll(/time=(\d+):(\d{2}):(\d{2})\.(\d{2})/g)].pop();
 
       if (timeMatch) {
         const hours = parseInt(timeMatch[1]);
@@ -529,6 +578,16 @@ async function executeFFmpegWithProgress(
         const currentTimeMs = (hours * 3600 + minutes * 60 + seconds) * 1000;
 
         const progressPercent = Math.min(100, Math.round((currentTimeMs / expectedDuration) * 100));
+
+        // Request progress: 99 at most while ffmpeg runs (100 means it has exited). notifyProgress
+        // swallows a throw, which here (a stderr listener) would otherwise end the process
+        if (onProgress && expectedDuration > 0) {
+          const reported = Math.min(99, Math.floor((currentTimeMs / expectedDuration) * 100));
+          if (reported !== lastReportedPercent) {
+            lastReportedPercent = reported;
+            notifyProgress(onProgress, reported);
+          }
+        }
 
         // Log progress every 10% or every 5 minutes (whichever comes first)
         const timeSinceLastLog = Date.now() - lastProgressLog;
@@ -558,14 +617,8 @@ async function executeFFmpegWithProgress(
         }
         resolve();
       } else {
-        // Extract meaningful error from stderr
-        const errorLines = stderrBuffer.split('\n').filter(line =>
-          line.includes('Error') || line.includes('Invalid') || line.includes('failed')
-        );
-        const errorMsg = errorLines.length > 0
-          ? errorLines.slice(-3).join('; ')
-          : `FFmpeg exited with code ${code}`;
-        reject(new Error(errorMsg));
+        // ffmpeg's newest meaningful lines, no progress lines, capped
+        reject(new Error(ffmpegFailureReason(stderrBuffer, code)));
       }
     });
 
@@ -713,6 +766,7 @@ export async function mergeChapters(
     }
 
     // Add critical flags for reliability and performance
+    args.push(...(await movieTimescaleArgs())); // Chapter-safe movie timescale (#511): a long chapter overflows ffmpeg 9's default
     args.push('-movflags', '+faststart'); // CRITICAL: Move moov atom to beginning (fixes slow playback)
     args.push('-fflags', '+genpts'); // Regenerate presentation timestamps (fixes timing issues)
     args.push('-avoid_negative_ts', 'make_zero'); // Handle negative timestamps
@@ -761,14 +815,19 @@ export async function mergeChapters(
     const commandPreview = command.length > 500 ? command.substring(0, 500) + '...' : command;
     await logger?.info(`FFmpeg command: ${commandPreview}`);
 
-    // Execute FFmpeg with progress logging (from here on the output path holds this merge's file)
+    // Execute FFmpeg with progress logging (from here on the output path holds this merge's file).
+    // Progress runs 0..99 while ffmpeg runs and is 100 the moment it exits; no total, no progress
+    const onProgress = totalDuration > 0 ? options.onProgress : undefined;
     try {
       ffmpegStarted = true;
-      await executeFFmpegWithProgress(args, timeout, totalDuration, logger);
+      notifyProgress(onProgress, 0);
+      await executeFFmpegWithProgress(args, timeout, totalDuration, logger, onProgress);
     } catch (error) {
       const errorMsg = error instanceof Error ? error.message : 'Unknown error';
       await logger?.error(`FFmpeg merge failed: ${errorMsg}`);
       throw new Error(`FFmpeg merge failed: ${errorMsg}`);
+    } finally {
+      notifyProgress(onProgress, 100);
     }
 
     // Verify output file exists

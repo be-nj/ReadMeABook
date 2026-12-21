@@ -11,51 +11,8 @@ import { getConfigService } from '../services/config.service';
 import { getDownloadClientManager } from '../services/download-client-manager.service';
 import { CLIENT_PROTOCOL_MAP, DownloadClientType } from '../interfaces/download-client.interface';
 import { isTransientConnectionError } from '../utils/connection-errors';
-import { addAutoBlock } from '../services/blocklist.service';
 import { getRequestStopReason, markRequestFailedUnlessStopped } from '../utils/request-stop-guard';
-
-type JobLogger = ReturnType<typeof RMABLogger.forJob>;
-
-/** Queue a request_error notification. A queueing failure is logged, not thrown. */
-async function notifyRequestError(requestId: string, message: string, logger: JobLogger): Promise<void> {
-  const request = await prisma.request.findUnique({
-    where: { id: requestId },
-    include: {
-      audiobook: true,
-      user: { select: { plexUsername: true } },
-    },
-  });
-  if (!request) return;
-
-  await getJobQueueService().addNotificationJob(
-    'request_error',
-    request.id,
-    request.audiobook.title,
-    request.audiobook.author,
-    request.user.plexUsername || 'Unknown User',
-    message
-  ).catch((error) => {
-    logger.error('Failed to queue notification', { error: error instanceof Error ? error.message : String(error) });
-  });
-}
-
-/**
- * Map a download client's error signal to a coarse, human-readable reason
- * for the blocklist row. Substring matching on the unified `errorMessage` is
- * intentional and acceptable per locked engineering decisions #5 and #6 —
- * the raw client string is preserved in `reasonDetail`.
- */
-function classifyDownloadFailure(errorMessage: string | null | undefined): string {
-  const text = (errorMessage ?? '').toLowerCase();
-  if (!text) return 'Download failed';
-  if (text.includes('par') || text.includes('repair')) return 'Download failed (par2)';
-  if (text.includes('missing articles') || text.includes('failed articles')) return 'Download failed (missing articles)';
-  if (text.includes('unpack')) return 'Download failed (unpack)';
-  if (text.includes('password') || text.includes('encrypted')) return 'Download failed (password)';
-  if (text.includes('missingfiles') || text.includes('missing files')) return 'Download failed (missing files)';
-  if (text.includes('torrent') && text.includes('error')) return 'Download failed (torrent error)';
-  return 'Download failed';
-}
+import { handleClientReportedFailure, notifyRequestError } from './client-failure';
 
 /**
  * Process monitor download job
@@ -72,6 +29,13 @@ const MAX_POLL_INTERVAL = 300;
  * enough to survive a Docker restart, service update, or transient network outage.
  */
 const MAX_CONNECTION_FAILURES = 30;
+/**
+ * Checks of a finished torrent still outside its save path: 5 re-checks at
+ * 2, 4, 6, 8, 10 s (30 s grace), then organize from where the files are (#520).
+ */
+const MAX_PATH_WAIT = 6;
+/** A row recorded as gone stays gone (a bare `not` would skip NULL statuses too) */
+const NOT_REMOVED = { OR: [{ downloadStatus: null }, { downloadStatus: { not: 'removed' } }] };
 
 /**
  * Compute next poll delay with exponential backoff for stalled downloads.
@@ -82,10 +46,31 @@ function getBackoffDelay(stallCount: number): number {
   return Math.min(BASE_POLL_INTERVAL * Math.pow(2, stallCount), MAX_POLL_INTERVAL);
 }
 
+/**
+ * Re-queue this download's monitor job. An automatic grab's chain count (#332) rides last, and
+ * only when set: a hand-picked download's re-queue is unchanged (and stays hand-picked).
+ */
+async function requeueMonitor(
+  payload: MonitorDownloadPayload,
+  ...args: [delaySeconds: number, lastProgress?: number, stallCount?: number, pathWaitCount?: number, connectionFailureCount?: number]
+): Promise<void> {
+  const { requestId, downloadHistoryId, downloadClientId, downloadClient, clientFailures } = payload;
+  const jobQueue = getJobQueueService();
+  if (clientFailures === undefined) {
+    await jobQueue.addMonitorJob(requestId, downloadHistoryId, downloadClientId, downloadClient, ...args);
+    return;
+  }
+  const [delaySeconds, lastProgress, stallCount, pathWaitCount, connectionFailureCount] = args;
+  await jobQueue.addMonitorJob(
+    requestId, downloadHistoryId, downloadClientId, downloadClient,
+    delaySeconds, lastProgress, stallCount, pathWaitCount, connectionFailureCount, { clientFailures }
+  );
+}
+
 export async function processMonitorDownload(payload: MonitorDownloadPayload): Promise<any> {
   const { requestId, downloadHistoryId, downloadClientId, downloadClient, jobId,
           lastProgress: prevProgress, stallCount: prevStallCount, pathWaitCount: prevPathWaitCount,
-          connectionFailureCount: prevConnectionFailures } = payload;
+          connectionFailureCount: prevConnectionFailures, clientFailures } = payload;
 
   const logger = RMABLogger.forJob(jobId, 'MonitorDownload');
 
@@ -129,18 +114,19 @@ export async function processMonitorDownload(payload: MonitorDownloadPayload): P
       });
     }
 
-    // Update request progress
-    await prisma.request.update({
-      where: { id: requestId },
+    // Update request progress, only while downloading: an older chain's late poll must not put a
+    // percent on a processing request, where under 100 reads "Merging chapters" (#216)
+    await prisma.request.updateMany({
+      where: { id: requestId, status: 'downloading' },
       data: {
         progress: progressPercent,
         updatedAt: new Date(),
       },
     });
 
-    // Update download history
-    await prisma.downloadHistory.update({
-      where: { id: downloadHistoryId },
+    // Update download history; never over a row a cancel or cleanup recorded as gone ('removed')
+    await prisma.downloadHistory.updateMany({
+      where: { id: downloadHistoryId, ...NOT_REMOVED },
       data: {
         downloadStatus: progressState,
       },
@@ -160,6 +146,8 @@ export async function processMonitorDownload(payload: MonitorDownloadPayload): P
       // Normalize BOTH operands so the boundary test is separator-agnostic — Windows
       // clients report backslash paths, which a forward-slash prefix never matches (#209).
       // "Relocated" means downloadPath is equal to, or a child of, savePath.
+      // Only qBittorrent reports savePath. A real move shows as its `moving` state
+      // (mapped to `downloading`), so this grace only bridges "finished" -> "moving" (#520).
       if (info.savePath && downloadPath) {
         const normalizedSave = PathMapper.normalizePath(info.savePath);
         const normalizedDownload = PathMapper.normalizePath(downloadPath);
@@ -167,24 +155,23 @@ export async function processMonitorDownload(payload: MonitorDownloadPayload): P
           || normalizedDownload.startsWith(normalizedSave + '/');
         if (!isRelocated) {
           const waitCount = (prevPathWaitCount ?? 0) + 1;
-          const MAX_PATH_WAIT = 30; // Give up after ~5 minutes
 
           if (waitCount < MAX_PATH_WAIT) {
-            const delay = Math.min(10, waitCount * 2); // 2s, 4s, 6s... up to 10s
+            const delay = Math.min(10, waitCount * 2); // 2, 4, 6, 8, 10 s
             logger.info(`Download path still in temp location, waiting for relocation (${waitCount}/${MAX_PATH_WAIT})`, {
               downloadPath, savePath: info.savePath,
             });
 
-            const jobQueue = getJobQueueService();
-            await jobQueue.addMonitorJob(
-              requestId, downloadHistoryId, downloadClientId, downloadClient,
-              delay, 100, 0, waitCount
-            );
+            await requeueMonitor(payload, delay, 100, 0, waitCount);
 
             return { success: true, completed: false, message: 'Waiting for file relocation', pathWaitCount: waitCount };
           }
 
-          logger.warn(`Download path still in temp location after ${waitCount} checks, proceeding with organization`);
+          logger.warn(
+            `qBittorrent finished the download but didn't move it from ${downloadPath} to the save path ` +
+            `${info.savePath}; RMAB is organizing it from the incomplete folder. Check that qBittorrent can write ` +
+            `to that save path (RMAB's download directory, after remote path mapping).`
+          );
         }
       }
 
@@ -209,9 +196,9 @@ export async function processMonitorDownload(payload: MonitorDownloadPayload): P
         organizePath: organizePath !== downloadPath ? `${organizePath} (mapped)` : organizePath,
       });
 
-      // Update download history to completed (store mapped path for retry reliability)
-      await prisma.downloadHistory.update({
-        where: { id: downloadHistoryId },
+      // Update download history to completed (store mapped path for retry reliability); never over 'removed'
+      await prisma.downloadHistory.updateMany({
+        where: { id: downloadHistoryId, ...NOT_REMOVED },
         data: {
           downloadStatus: 'completed',
           completedAt: new Date(),
@@ -264,53 +251,31 @@ export async function processMonitorDownload(payload: MonitorDownloadPayload): P
         downloadPath: organizePath,
       };
     } else if (progressState === 'failed') {
+      // The client itself reported `failed`: block the release (unless the client's storage or
+      // setup is at fault) and, for an automatic grab, try the next-ranked release (#332).
+      // Connection exhaustion below is a different path and never blocks.
       logger.error(`Download failed for request ${requestId}`);
+      const outcome = await handleClientReportedFailure({
+        requestId,
+        downloadHistoryId,
+        clientType: client.clientType,
+        clientError: info.errorMessage ?? null,
+        clientFailures,
+        jobId,
+        logger,
+      });
 
-      const errorMessage = `Download failed in ${client.clientType}`;
-      const clientErrorDetail = info.errorMessage ?? null;
-
-      // Update request to failed, unless a cancel or delete landed meanwhile
-      if (!(await markRequestFailedUnlessStopped(requestId, errorMessage))) {
-        logger.info(`Request ${requestId} was cancelled or deleted, leaving it unchanged`);
+      if (outcome === 'stopped') {
         return { success: true, completed: true, message: 'Request cancelled or deleted, monitoring stopped', requestId };
       }
-
-      // Update download history
-      await prisma.downloadHistory.update({
-        where: { id: downloadHistoryId },
-        data: {
-          downloadStatus: 'failed',
-          downloadError: errorMessage,
-        },
-      });
-
-      // Auto-block this release. The client itself reported `failed`, so this
-      // is a real release problem — distinct from the connection-exhausted
-      // path below at line ~317 which we deliberately do NOT block on.
-      const failedDownload = await prisma.downloadHistory.findUnique({
-        where: { id: downloadHistoryId },
-      });
-      if (failedDownload?.torrentName) {
-        await addAutoBlock({
-          requestId,
-          releaseName: failedDownload.torrentName,
-          releaseHash: failedDownload.torrentHash ?? failedDownload.nzbId ?? null,
-          indexerName: failedDownload.indexerName ?? null,
-          indexerId: failedDownload.indexerId ?? null,
-          source: 'download_fail',
-          reason: classifyDownloadFailure(clientErrorDetail),
-          reasonDetail: clientErrorDetail,
-          downloadHistoryId: failedDownload.id,
-          jobId,
-        });
-      }
-
-      await notifyRequestError(requestId, errorMessage, logger);
 
       return {
         success: false,
         completed: true,
-        message: 'Download failed',
+        message: outcome === 'next_release' ? 'Download failed, searching for another release'
+          : outcome === 'stale' ? 'Download failed (not the request\'s current download, request unchanged)'
+            : outcome === 'already_handled' ? 'Download failed (already handled by an earlier run, request unchanged)'
+              : 'Download failed',
         requestId,
         progress: progressPercent,
       };
@@ -325,16 +290,7 @@ export async function processMonitorDownload(payload: MonitorDownloadPayload): P
       const stallCount = isStalled ? (prevStallCount ?? 0) + 1 : 0;
       const delay = getBackoffDelay(stallCount);
 
-      const jobQueue = getJobQueueService();
-      await jobQueue.addMonitorJob(
-        requestId,
-        downloadHistoryId,
-        downloadClientId,
-        downloadClient,
-        delay,
-        progressPercent,
-        stallCount
-      );
+      await requeueMonitor(payload, delay, progressPercent, stallCount);
 
       // Only log every 5% progress to reduce log spam, but always log stall transitions
       const shouldLog = progressPercent % 5 === 0 || progressPercent < 5
@@ -395,18 +351,7 @@ export async function processMonitorDownload(payload: MonitorDownloadPayload): P
           { error: errorMessage }
         );
 
-        const jobQueue = getJobQueueService();
-        await jobQueue.addMonitorJob(
-          requestId,
-          downloadHistoryId,
-          downloadClientId,
-          downloadClient,
-          delay,
-          prevProgress,
-          prevStallCount ?? 0,
-          prevPathWaitCount,
-          failureCount
-        );
+        await requeueMonitor(payload, delay, prevProgress, prevStallCount ?? 0, prevPathWaitCount, failureCount);
 
         // Return success — the monitoring loop continues via the new job.
         // Do NOT throw: that would trigger Bull's retry on this job as well.

@@ -13,6 +13,7 @@ import { denyWithoutInteractiveSearchAccess } from '@/lib/middleware/interactive
 import { guardTorrentSelection, rejectedSelectionResponse } from '@/lib/services/download-selection-guard';
 import { hideStoredPick } from '@/lib/services/request-detail-query';
 import { readJsonBody } from '@/lib/utils/request-body';
+import { refuseAccessRequest } from '@/lib/services/access-request-guard';
 
 const logger = RMABLogger.create('API.SelectTorrent');
 
@@ -70,10 +71,22 @@ export async function POST(
         );
       }
 
+      // An access request (#624) is never searched, downloaded or imported, in any status, for any role
+      const accessRefusal = await refuseAccessRequest(id);
+      if (accessRefusal) return accessRefusal;
+
       // Check if request is awaiting approval
       if (requestRecord.status === 'awaiting_approval') {
         return NextResponse.json(
           { error: 'AwaitingApproval', message: 'This request is awaiting admin approval. You cannot download torrents until it is approved.' },
+          { status: 403 }
+        );
+      }
+
+      // A denied request stays denied: only an admin can pick a release for it
+      if (requestRecord.status === 'denied' && req.user.role !== 'admin') {
+        return NextResponse.json(
+          { error: 'RequestDenied', message: 'This request was denied by an admin. You cannot download a release for it.' },
           { status: 403 }
         );
       }

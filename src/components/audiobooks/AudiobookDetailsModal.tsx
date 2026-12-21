@@ -24,12 +24,21 @@ import { FolderArrowDownIcon, EyeSlashIcon } from '@heroicons/react/24/outline';
 import { EyeSlashIcon as EyeSlashSolidIcon } from '@heroicons/react/24/solid';
 import { fetchWithAuth } from '@/lib/utils/api';
 import { useIsIgnored, useToggleIgnore } from '@/lib/hooks/useIgnoredAudiobooks';
-import { ADVANCEABLE_FROM_INTERACTIVE_SEARCH, EBOOK_ADVANCEABLE_FROM_INTERACTIVE_SEARCH } from '@/lib/constants/request-statuses';
+import { ADVANCEABLE_FROM_INTERACTIVE_SEARCH, EBOOK_ADVANCEABLE_FROM_INTERACTIVE_SEARCH, bookDisplayState } from '@/lib/constants/request-statuses';
+import { statusLabel } from '@/components/requests/StatusBadge';
+import { ExplicitCheckbox } from '@/components/requests/ExplicitCheckbox';
+import { useExplicitMarkEnabled, useSetExplicit } from '@/lib/hooks/useExplicitMark';
+import { useLibraryEdition } from '@/lib/hooks/useLibraryEdition';
+import { RequestedEditionLine } from '@/components/audiobooks/RequestedEditionLine';
+import { LibraryAccessButton, libraryAccessRing, type AccessOutcome, type LibraryAccess } from '@/components/audiobooks/LibraryAccessButton';
+import { seriesLine } from '@/lib/utils/series-part';
 
 interface AudiobookDetailsModalProps {
   asin: string;
   /** Audible region the ASIN came from (search result); passed through to details/routing. */
   region?: string;
+  /** Effective library ASIN of a delivered request (#325): when it differs, the details show that edition; every action keeps `asin` */
+  libraryAsin?: string | null;
   isOpen: boolean;
   onClose: () => void;
   onRequestSuccess?: () => void;
@@ -45,33 +54,45 @@ interface AudiobookDetailsModalProps {
   requestedByUserId?: string | null;
   /** Type of the request behind requestId. 'ebook' (My Requests ebook card) makes Interactive Search search ebooks for it. */
   requestType?: 'audiobook' | 'ebook';
+  /** The request behind requestId is marked Explicit (#542): a re-request keeps it, so the box starts checked */
+  requestExplicit?: boolean;
   hideRequestActions?: boolean;
   hasReportedIssue?: boolean;
+  /** Library item the card links to; Report Issue sends it (a card owned through another edition, #639) */
+  plexGuid?: string | null;
   aiReason?: string | null;
   /** Optional admin action buttons (Approve / Search / Deny) rendered as a second row in the action bar */
   adminActions?: React.ReactNode;
+  /** Search cards, book in the library, requester tags on: the caller's access state (LibraryAccessButton) */
+  libraryAccess?: LibraryAccess | null;
+  onLibraryAccessChange?: (outcome: AccessOutcome) => void;
+  /** The request behind requestId is an access request: no Interactive Search, no Manual Import (both answer 409) */
+  accessRequest?: boolean;
 }
 
 // Status helper
 const getStatusInfo = (isAvailable: boolean, requestStatus: string | null, requestedByUsername: string | null) => {
-  if (isAvailable || requestStatus === 'completed') {
+  const state = bookDisplayState(isAvailable, requestStatus);
+  if (state === 'available') {
     return { type: 'available', label: 'In Your Library', canRequest: false };
   }
 
-  const processingStatuses = ['downloading', 'processing', 'downloaded', 'awaiting_import'];
-  if (requestStatus && processingStatuses.includes(requestStatus)) {
+  if (state === 'downloaded') {
+    return { type: 'downloaded', label: statusLabel('downloaded'), canRequest: false };
+  }
+
+  if (state === 'processing') {
     return { type: 'processing', label: 'Processing', canRequest: false };
   }
 
-  const pendingStatuses = ['pending', 'awaiting_search', 'awaiting_release', 'searching', 'awaiting_approval'];
-  if (requestStatus && pendingStatuses.includes(requestStatus)) {
+  if (state === 'pending') {
     const label = requestStatus === 'awaiting_approval'
       ? requestedByUsername ? `Pending Approval (${requestedByUsername})` : 'Pending Approval'
       : requestedByUsername ? `Requested by ${requestedByUsername}` : 'Requested';
     return { type: 'pending', label, canRequest: false };
   }
 
-  if (requestStatus === 'denied') {
+  if (state === 'denied') {
     return { type: 'denied', label: 'Request Denied', canRequest: true };
   }
 
@@ -81,6 +102,7 @@ const getStatusInfo = (isAvailable: boolean, requestStatus: string | null, reque
 export function AudiobookDetailsModal({
   asin,
   region,
+  libraryAsin = null,
   isOpen,
   onClose,
   onRequestSuccess,
@@ -93,14 +115,24 @@ export function AudiobookDetailsModal({
   requestId = null,
   requestedByUserId = null,
   requestType = 'audiobook',
+  requestExplicit = false,
   hideRequestActions = false,
   hasReportedIssue = false,
+  plexGuid = null,
   aiReason = null,
   adminActions,
+  libraryAccess = null,
+  onLibraryAccessChange,
+  accessRequest = false,
 }: AudiobookDetailsModalProps) {
   const { user } = useAuth();
   const { squareCovers } = usePreferences();
-  const { audiobook, audibleBaseUrl, isLoading, error } = useAudiobookDetails(isOpen ? asin : null, region);
+  const { audiobook, audibleBaseUrl, isLoading: isLoadingRequested, error } = useAudiobookDetails(isOpen ? asin : null, { region });
+  // Display only (#325): the library's edition when it differs; actions below keep `asin` and `audiobook`
+  const library = useLibraryEdition(asin, libraryAsin, isOpen);
+  const shown = library.libraryBook ?? audiobook;
+  const shownAsin = library.libraryBook ? library.libraryAsin ?? asin : asin;
+  const isLoading = isLoadingRequested || library.isLoading;
   const { createRequest, isLoading: isRequesting } = useCreateRequest();
   const { ebookStatus, revalidate: revalidateEbookStatus } = useEbookStatus(isOpen && isAvailable ? asin : null);
   const { downloadAvailable, requestId: downloadRequestId } = useDownloadStatus(isOpen ? asin : null);
@@ -122,6 +154,15 @@ export function AudiobookDetailsModal({
   const [isDownloading, setIsDownloading] = useState(false);
   const [coverError, setCoverError] = useState(false);
   const [isTogglingIgnore, setIsTogglingIgnore] = useState(false);
+  // The Explicit box starts from the request's mark each time the modal opens or the mark changes
+  const [explicit, setExplicit] = useState(requestExplicit);
+  const [explicitFrom, setExplicitFrom] = useState({ requestExplicit, isOpen });
+  if (explicitFrom.requestExplicit !== requestExplicit || explicitFrom.isOpen !== isOpen) {
+    setExplicitFrom({ requestExplicit, isOpen });
+    setExplicit(requestExplicit);
+  }
+  const explicitMarkOn = useExplicitMarkEnabled();
+  const { setExplicit: saveExplicitMark } = useSetExplicit();
 
   // Multi-library shelf routing preview + override for the request dialog.
   type ShelfOption = { libraryId: string; label: string; region: string; audience: string; mediaPath: string; isPrimary: boolean };
@@ -151,8 +192,11 @@ export function AudiobookDetailsModal({
 
   const effectiveStatus = localRequestStatus;
   const status = getStatusInfo(isAvailable, effectiveStatus, requestedByUsername);
-  const summaryText = audiobook?.description?.trim() ?? '';
-  const canShowEbookButtons = isAvailable && ebookStatus?.ebookSourcesEnabled && !ebookStatus?.hasActiveEbookRequest;
+  const summaryText = shown?.description?.trim() ?? '';
+  const canShowEbookButtons = isAvailable && !libraryAccess && ebookStatus?.ebookSourcesEnabled && !ebookStatus?.hasActiveEbookRequest;
+  // Explicit mark (#542): wherever Request shows, Audiobookshelf with the setting on, never on a denied request
+  const showExplicit = explicitMarkOn && !!user && status.canRequest && effectiveStatus !== 'denied' && requestType !== 'ebook';
+  const sendExplicit = showExplicit && explicit;
 
   // Load the shelf-routing preview when the request action is available, so the
   // dialog can show where the book will be filed and offer an override. Only
@@ -199,6 +243,13 @@ export function AudiobookDetailsModal({
     && (requestedByUserId === user.id || user.role === 'admin')
     && advanceableStatuses.includes(effectiveStatus ?? '');
   const advanceRequestId = shouldAdvance ? requestId ?? undefined : undefined;
+  // Advancing sends no mark (select-torrent): a new tick is saved on the request when the pick is
+  // confirmed, before the download starts; a failed save starts nothing (#542)
+  const markBeforeAdvance = advanceRequestId && sendExplicit && !requestExplicit
+    ? () => saveExplicitMark(advanceRequestId, true).then(() => undefined, () => {
+        throw new Error("The Explicit mark wasn't saved, so the download didn't start. Try again.");
+      })
+    : undefined;
 
   useEffect(() => {
     setMounted(true);
@@ -231,9 +282,11 @@ export function AudiobookDetailsModal({
     try {
       await createRequest(
         { ...audiobook, region: region ?? audiobook.region },
-        selectedShelf
-          ? { shelfLibraryId: selectedShelf, ...(isDowngrade && isAdmin && forceOverride ? { forceShelfOverride: true } : {}) }
-          : undefined
+        {
+          explicit: sendExplicit,
+          ...(selectedShelf ? { shelfLibraryId: selectedShelf } : {}),
+          ...(selectedShelf && isDowngrade && isAdmin && forceOverride ? { forceShelfOverride: true } : {}),
+        }
       );
       setLocalRequestStatus('pending');
       onStatusChange?.('pending');
@@ -275,7 +328,7 @@ export function AudiobookDetailsModal({
 
   const handleCopyAsin = async () => {
     try {
-      await navigator.clipboard.writeText(asin);
+      await navigator.clipboard.writeText(shownAsin);
       setAsinCopied(true);
       setTimeout(() => setAsinCopied(false), 2000);
     } catch (err) {
@@ -342,6 +395,44 @@ export function AudiobookDetailsModal({
 
   if (!isOpen || !mounted) return null;
 
+  // Status badge: no In Your Library while the caller has no access (libraryAccess set)
+  const showStatusBadge = status.type !== 'none' && !(status.type === 'available' && libraryAccess);
+  // Issue Reported badge: not while the caller has no access (libraryAccess set)
+  const showIssueBadge = isAvailable && hasReportedIssue && !libraryAccess;
+
+  const statusBadge = (
+    <span className={`
+      inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-sm font-medium
+      ${status.type === 'available' ? 'bg-emerald-100 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400' : ''}
+      ${status.type === 'downloaded' ? 'bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-400' : ''}
+      ${status.type === 'processing' ? 'bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-400' : ''}
+      ${status.type === 'pending' ? 'bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-400' : ''}
+      ${status.type === 'denied' ? 'bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-400' : ''}
+    `}>
+      {status.type === 'available' && (
+        <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 20 20">
+          <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clipRule="evenodd" />
+        </svg>
+      )}
+      {status.type === 'processing' && (
+        <svg className="w-4 h-4 animate-spin" viewBox="0 0 24 24" fill="none">
+          <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3" />
+          <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
+        </svg>
+      )}
+      {status.label}
+    </span>
+  );
+
+  const issueBadge = (
+    <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-sm font-medium bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-400">
+      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 21v-4m0 0V5a2 2 0 012-2h6.5l1 1H21l-3 6 3 6h-8.5l-1-1H5a2 2 0 00-2 2zm9-13.5V9" />
+      </svg>
+      Issue Reported
+    </span>
+  );
+
   const modalContent = (
     <div
       className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-sm animate-in fade-in duration-200"
@@ -405,7 +496,7 @@ export function AudiobookDetailsModal({
           )}
 
           {/* Content */}
-          {audiobook && !isLoading && (
+          {audiobook && shown && !isLoading && (
             <div className="px-4 pt-4 sm:px-6 sm:pt-6 lg:px-8 lg:pt-8 flex flex-col min-h-0 after:block after:shrink-0 after:h-4 sm:after:h-6 lg:after:h-8">
               {/* Hero Section - Cover + Title/Author */}
               <div className="flex flex-col sm:flex-row gap-5 sm:gap-6">
@@ -414,11 +505,11 @@ export function AudiobookDetailsModal({
                   <div className={`
                     relative overflow-hidden rounded-2xl shadow-xl shadow-black/20 dark:shadow-black/40
                     ${squareCovers ? 'w-40 sm:w-44 lg:w-52 aspect-square' : 'w-32 sm:w-40 lg:w-48 aspect-[2/3]'}
-                    ${status.type === 'available' ? 'ring-2 ring-emerald-400/60' : ''}
+                    ${status.type === 'available' ? libraryAccessRing(libraryAccess) : ''}
                   `}>
-                    {audiobook.coverArtUrl && !coverError ? (
+                    {shown.coverArtUrl && !coverError ? (
                       <Image
-                        src={audiobook.coverArtUrl}
+                        src={shown.coverArtUrl}
                         alt=""
                         fill
                         className="object-cover"
@@ -437,12 +528,12 @@ export function AudiobookDetailsModal({
                     )}
 
                     {/* Rating Badge */}
-                    {audiobook.rating && audiobook.rating > 0 && (
+                    {shown.rating != null && shown.rating > 0 && (
                       <div className="absolute top-2 left-2 flex items-center gap-1 px-2 py-1 rounded-lg bg-black/60 backdrop-blur-sm text-white text-xs font-medium">
                         <svg className="w-3.5 h-3.5 text-amber-400" viewBox="0 0 20 20" fill="currentColor">
                           <path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.07 3.292a1 1 0 00.95.69h3.462c.969 0 1.371 1.24.588 1.81l-2.8 2.034a1 1 0 00-.364 1.118l1.07 3.292c.3.921-.755 1.688-1.54 1.118l-2.8-2.034a1 1 0 00-1.175 0l-2.8 2.034c-.784.57-1.838-.197-1.539-1.118l1.07-3.292a1 1 0 00-.364-1.118L2.98 8.72c-.783-.57-.38-1.81.588-1.81h3.461a1 1 0 00.951-.69l1.07-3.292z" />
                         </svg>
-                        <span>{audiobook.rating.toFixed(1)}</span>
+                        <span>{shown.rating.toFixed(1)}</span>
                       </div>
                     )}
                   </div>
@@ -451,88 +542,64 @@ export function AudiobookDetailsModal({
                 {/* Title & Author */}
                 <div className="flex-1 text-center sm:text-left min-w-0">
                   <h2 className="text-xl sm:text-2xl lg:text-3xl font-bold text-gray-900 dark:text-gray-100 leading-tight">
-                    {audiobook.title}
+                    {shown.title}
                   </h2>
                   <p className="mt-2 text-base sm:text-lg text-gray-600 dark:text-gray-300">
-                    {audiobook.authorAsin ? (
+                    {shown.authorAsin ? (
                       <Link
-                        href={`/authors/${audiobook.authorAsin}`}
+                        href={`/authors/${shown.authorAsin}`}
                         onClick={(e) => {
                           e.stopPropagation();
                           onClose();
                         }}
                         className="hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors"
                       >
-                        {audiobook.author}
+                        {shown.author}
                       </Link>
                     ) : (
-                      audiobook.author
+                      shown.author
                     )}
                   </p>
-                  {audiobook.narrator && (
+                  {shown.narrator && (
                     <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
-                      Narrated by {audiobook.narrator}
+                      Narrated by {shown.narrator}
                     </p>
                   )}
-                  {audiobook.series && (
+                  {shown.series && (
                     <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
-                      {audiobook.seriesAsin ? (
+                      {shown.seriesAsin ? (
                         <Link
-                          href={`/series/${audiobook.seriesAsin}`}
+                          href={`/series/${shown.seriesAsin}`}
                           onClick={(e) => {
                             e.stopPropagation();
                             onClose();
                           }}
                           className="hover:text-emerald-600 dark:hover:text-emerald-400 transition-colors"
                         >
-                          {audiobook.series}{audiobook.seriesPart ? `, Book ${audiobook.seriesPart}` : ''}
+                          {seriesLine(shown.series, shown.seriesPart)}
                         </Link>
                       ) : (
-                        <span>{audiobook.series}{audiobook.seriesPart ? `, Book ${audiobook.seriesPart}` : ''}</span>
+                        <span>{seriesLine(shown.series, shown.seriesPart)}</span>
                       )}
                     </p>
                   )}
+                  <RequestedEditionLine requested={audiobook} requestedAsin={asin} libraryAsin={library.libraryAsin} libraryShown={!!library.libraryBook} />
 
-                  {/* Status Badge */}
-                  {status.type !== 'none' && (
-                    <div className="mt-4 inline-flex">
-                      <span className={`
-                        inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-sm font-medium
-                        ${status.type === 'available' ? 'bg-emerald-100 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400' : ''}
-                        ${status.type === 'processing' ? 'bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-400' : ''}
-                        ${status.type === 'pending' ? 'bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-400' : ''}
-                        ${status.type === 'denied' ? 'bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-400' : ''}
-                      `}>
-                        {status.type === 'available' && (
-                          <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 20 20">
-                            <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clipRule="evenodd" />
-                          </svg>
-                        )}
-                        {status.type === 'processing' && (
-                          <svg className="w-4 h-4 animate-spin" viewBox="0 0 24 24" fill="none">
-                            <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3" />
-                            <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
-                          </svg>
-                        )}
-                        {status.label}
-                      </span>
+                  {/* Status and Issue Reported badges: both → one wrapping row with the house badge gap (#662); one alone keeps its own block */}
+                  {showStatusBadge && showIssueBadge ? (
+                    <div data-testid="details-badges" className="mt-4 flex flex-wrap items-center justify-center sm:justify-start gap-2">
+                      {statusBadge}
+                      {issueBadge}
                     </div>
+                  ) : (
+                    <>
+                      {showStatusBadge && <div className="mt-4 inline-flex">{statusBadge}</div>}
+                      {showIssueBadge && <div className="mt-2 inline-flex">{issueBadge}</div>}
+                    </>
                   )}
 
-                  {/* Issue Reported Badge */}
-                  {isAvailable && hasReportedIssue && (
-                    <div className="mt-2 inline-flex">
-                      <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-sm font-medium bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-400">
-                        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 21v-4m0 0V5a2 2 0 012-2h6.5l1 1H21l-3 6 3 6h-8.5l-1-1H5a2 2 0 00-2 2zm9-13.5V9" />
-                        </svg>
-                        Issue Reported
-                      </span>
-                    </div>
-                  )}
-
-                  {/* Report Issue Button - inline with metadata, not in action bar */}
-                  {isAvailable && !hasReportedIssue && user && (
+                  {/* Report Issue Button - inline with metadata, not in action bar; not while the caller has no access */}
+                  {isAvailable && !libraryAccess && !hasReportedIssue && user && (
                     <div className="mt-2 inline-flex">
                       <button
                         onClick={() => setShowReportIssue(true)}
@@ -548,25 +615,25 @@ export function AudiobookDetailsModal({
 
                   {/* Quick Metadata */}
                   <div className="mt-4 flex flex-wrap items-center justify-center sm:justify-start gap-3 text-sm text-gray-500 dark:text-gray-400">
-                    {audiobook.durationMinutes && (
+                    {shown.durationMinutes != null && shown.durationMinutes > 0 && (
                       <span className="flex items-center gap-1">
                         <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
                         </svg>
-                        {formatDuration(audiobook.durationMinutes)}
+                        {formatDuration(shown.durationMinutes)}
                       </span>
                     )}
-                    {audiobook.releaseDate && (
-                      <span>{formatDate(audiobook.releaseDate)}</span>
+                    {shown.releaseDate && (
+                      <span>{formatDate(shown.releaseDate)}</span>
                     )}
                   </div>
                 </div>
               </div>
 
               {/* Genres */}
-              {audiobook.genres && audiobook.genres.length > 0 && (
+              {shown.genres && shown.genres.length > 0 && (
                 <div className="mt-6 flex flex-wrap gap-2">
-                  {audiobook.genres.map((genre: string) => (
+                  {shown.genres.map((genre: string) => (
                     <span
                       key={genre}
                       className="px-3 py-1 bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300 text-sm rounded-full"
@@ -607,7 +674,7 @@ export function AudiobookDetailsModal({
                       onClick={handleCopyAsin}
                       className="flex items-center gap-1.5 font-mono text-gray-900 dark:text-gray-100 hover:text-blue-600 dark:hover:text-blue-400 transition-colors"
                     >
-                      {asin}
+                      {shownAsin}
                       <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                         {asinCopied ? (
                           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
@@ -622,7 +689,7 @@ export function AudiobookDetailsModal({
                   <div>
                     <p className="text-gray-500 dark:text-gray-400">Source</p>
                     <a
-                      href={`${audibleBaseUrl}/pd/${asin}`}
+                      href={`${audibleBaseUrl}/pd/${shownAsin}`}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="inline-flex items-center gap-1 text-orange-600 dark:text-orange-400 hover:underline"
@@ -635,31 +702,31 @@ export function AudiobookDetailsModal({
                   </div>
 
                   {/* Language */}
-                  {audiobook.language && (
+                  {shown.language && (
                     <div>
                       <p className="text-gray-500 dark:text-gray-400">Language</p>
-                      <p className="text-gray-900 dark:text-gray-100 capitalize">{audiobook.language}</p>
+                      <p className="text-gray-900 dark:text-gray-100 capitalize">{shown.language}</p>
                     </div>
                   )}
 
                   {/* Format */}
-                  {audiobook.formatType && (
+                  {shown.formatType && (
                     <div>
                       <p className="text-gray-500 dark:text-gray-400">Format</p>
-                      <p className="text-gray-900 dark:text-gray-100 capitalize">{audiobook.formatType}</p>
+                      <p className="text-gray-900 dark:text-gray-100 capitalize">{shown.formatType}</p>
                     </div>
                   )}
 
                   {/* Publisher */}
-                  {audiobook.publisherName && (
+                  {shown.publisherName && (
                     <div>
                       <p className="text-gray-500 dark:text-gray-400">Publisher</p>
-                      <p className="text-gray-900 dark:text-gray-100">{audiobook.publisherName}</p>
+                      <p className="text-gray-900 dark:text-gray-100">{shown.publisherName}</p>
                     </div>
                   )}
 
-                  {/* Download Link - subtle utility, visible from any context */}
-                  {isAvailable && downloadAvailable && downloadRequestId && user?.permissions?.download !== false && (
+                  {/* Download Link - subtle utility, visible from any context but to a caller with no access yet */}
+                  {isAvailable && !libraryAccess && downloadAvailable && downloadRequestId && user?.permissions?.download !== false && (
                     <div>
                       <p className="text-gray-500 dark:text-gray-400">Download</p>
                       <button
@@ -773,16 +840,14 @@ export function AudiobookDetailsModal({
               </div>
             )}
 
+            {showExplicit && (
+              <ExplicitCheckbox checked={explicit} onChange={setExplicit} isAdmin={user?.role === 'admin'} locked={requestExplicit} className="-mt-2 mb-1" />
+            )}
             <div className="flex items-center gap-3">
               {/* Main Action */}
               <div className="flex-1">
                 {status.type === 'available' ? (
-                  <button
-                    disabled
-                    className="w-full py-3 px-4 rounded-xl font-semibold text-emerald-700 dark:text-emerald-400 bg-emerald-100 dark:bg-emerald-900/30"
-                  >
-                    In Your Library
-                  </button>
+                  <LibraryAccessButton audiobook={audiobook} access={libraryAccess} onAccessChange={onLibraryAccessChange} onNotify={showNotification} onRequested={() => { setTimeout(onClose, 1500); onRequestSuccess?.(); }} />
                 ) : status.canRequest ? (
                   <button
                     onClick={handleRequest}
@@ -804,6 +869,7 @@ export function AudiobookDetailsModal({
                     disabled
                     className={`
                       w-full py-3 px-4 rounded-xl font-semibold
+                      ${status.type === 'downloaded' ? 'text-green-700 dark:text-green-400 bg-green-100 dark:bg-green-900/30' : ''}
                       ${status.type === 'processing' ? 'text-amber-700 dark:text-amber-400 bg-amber-100 dark:bg-amber-900/30' : ''}
                       ${status.type === 'pending' ? 'text-blue-700 dark:text-blue-400 bg-blue-100 dark:bg-blue-900/30' : ''}
                       ${status.type === 'denied' ? 'text-red-700 dark:text-red-400 bg-red-100 dark:bg-red-900/30' : ''}
@@ -818,14 +884,15 @@ export function AudiobookDetailsModal({
                         Processing
                       </span>
                     )}
+                    {status.type === 'downloaded' && status.label}
                     {status.type === 'pending' && status.label}
                     {status.type === 'denied' && 'Request Denied'}
                   </button>
                 )}
               </div>
 
-              {/* Interactive Search - only if not available and user has permission */}
-              {status.type !== 'available' && (user?.role === 'admin' || user?.permissions?.interactiveSearch !== false) && (
+              {/* Interactive Search - only if not available (or a My Requests card's downloaded request) and user has permission */}
+              {!isAvailable && status.type !== 'available' && !accessRequest && (user?.role === 'admin' || user?.permissions?.interactiveSearch !== false) && (
                 <button
                   onClick={handleInteractiveSearch}
                   disabled={!user}
@@ -838,8 +905,8 @@ export function AudiobookDetailsModal({
                 </button>
               )}
 
-              {/* Manual Import - admin only, hidden during active processing and completed states */}
-              {user?.role === 'admin' && !isAvailable && !['downloading', 'processing', 'searching', 'downloaded', 'completed', 'available'].includes(effectiveStatus || '') && (
+              {/* Manual Import - admin only, hidden during active processing and completed states, never on an access request */}
+              {user?.role === 'admin' && !isAvailable && !accessRequest && !['downloading', 'processing', 'searching', 'downloaded', 'completed', 'available'].includes(effectiveStatus || '') && (
                 <button
                   onClick={() => setShowManualImport(true)}
                   className="p-3 rounded-xl bg-teal-100 dark:bg-teal-900/30 text-teal-600 dark:text-teal-400 hover:bg-teal-200 dark:hover:bg-teal-900/50 transition-colors"
@@ -951,6 +1018,8 @@ export function AudiobookDetailsModal({
               author: audiobook.author,
             }}
             fullAudiobook={audiobook}
+            explicit={sendExplicit}
+            beforeSelect={markBeforeAdvance}
           />
         </div>,
         document.body
@@ -994,6 +1063,7 @@ export function AudiobookDetailsModal({
           bookTitle={audiobook.title}
           bookAuthor={audiobook.author}
           coverArtUrl={audiobook.coverArtUrl}
+          plexGuid={plexGuid}
         />
       )}
 

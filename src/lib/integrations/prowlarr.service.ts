@@ -3,14 +3,18 @@
  * Documentation: documentation/phase3/prowlarr.md
  */
 
-import axios, { AxiosInstance } from 'axios';
+import axios, { AxiosInstance, AxiosResponse } from 'axios';
 import { RMAB_USER_AGENT } from '../utils/user-agent';
-import { XMLParser } from 'fast-xml-parser';
-import { DOWNLOAD_CLIENT_TIMEOUT } from '../constants/download-timeouts';
+import { DOWNLOAD_CLIENT_TIMEOUT, PROWLARR_SEARCH_TIMEOUT } from '../constants/download-timeouts';
 import { TorrentResult } from '../utils/ranking-algorithm';
 import { RMABLogger } from '../utils/logger';
-import { urlForLog } from '../utils/prowlarr-url';
+import { foreignProxyLinkOrigins, parseProwlarrBase, requestUrlForLog, sameServerRedirect, urlForLog } from '../utils/prowlarr-url';
+import { MAX_SOURCE_REDIRECT_HOPS } from '../constants/download-source';
 import { fallbackTitles, hasUsableResult, searchQueries } from './prowlarr-query-variations';
+import { newSearchStats, searchErrorMessage, type SearchStats } from '../utils/indexer-search-failures';
+import type { IndexerServerType } from '../utils/indexer-server-type';
+import { extractReleaseMetadata, parseFeed } from './newznab-feed';
+import { NewznabBackend } from './newznab.service';
 
 // Module-level logger
 const logger = RMABLogger.create('Prowlarr');
@@ -24,6 +28,16 @@ function loggableResult(result: unknown): Record<string, unknown> {
     if (typeof value === 'string' && /^(https?:|magnet:)/i.test(value)) copy[field] = urlForLog(value);
   }
   return copy;
+}
+
+/** Scheme + host of a redirect target, for logs */
+function redirectHostForLog(location: unknown, currentUrl: string): string {
+  if (typeof location !== 'string' || location.trim() === '') return '(no address)';
+  try {
+    return urlForLog(new URL(location.trim(), currentUrl).href);
+  } catch {
+    return '(invalid URL)';
+  }
 }
 
 export interface SearchFilters {
@@ -92,15 +106,25 @@ interface ProwlarrSearchResult {
   [key: string]: any;  // Allow any additional fields from Prowlarr API
 }
 
+/** The indexer list request failed. `answered`: Prowlarr's address sent a reply, just not Prowlarr's list */
+export class ProwlarrIndexerListError extends Error {
+  constructor(readonly answered: boolean) {
+    super('Failed to get indexers from Prowlarr');
+  }
+}
+
 export class ProwlarrService {
   private client: AxiosInstance;
   private baseUrl: string;
   private apiKey: string;
   private defaultCategory = 3030; // Audiobooks category
+  /** Set when the stored server type is 'newznab': search, indexers, test and RSS go to it */
+  private newznab: NewznabBackend | null;
 
-  constructor(baseUrl: string, apiKey: string) {
+  constructor(baseUrl: string, apiKey: string, serverType: IndexerServerType = 'prowlarr') {
     this.baseUrl = baseUrl.replace(/\/$/, ''); // Remove trailing slash
     this.apiKey = apiKey;
+    this.newznab = serverType === 'newznab' ? new NewznabBackend(this.baseUrl, apiKey) : null;
 
     this.client = axios.create({
       baseURL: `${this.baseUrl}/api/v1`,
@@ -126,9 +150,11 @@ export class ProwlarrService {
       },
     });
 
-    // Debug interceptor to log actual outgoing requests
+    // Debug interceptor to log actual outgoing requests. A redirect hop passes an absolute URL the
+    // server chose: only scheme, host, port and path are logged, never credentials or its query
     this.client.interceptors.request.use((config) => {
-      logger.debug(`Actual request: ${config.method?.toUpperCase()} ${config.baseURL}${config.url}`, { params: config.params });
+      const target = /^[a-z][a-z\d+.-]*:/i.test(config.url ?? '') ? config.url ?? '' : `${config.baseURL ?? ''}${config.url ?? ''}`;
+      logger.debug(`Actual request: ${config.method?.toUpperCase()} ${requestUrlForLog(target)}`, { params: config.params });
       return config;
     });
   }
@@ -141,17 +167,9 @@ export class ProwlarrService {
     query: string,
     filters?: SearchFilters
   ): Promise<TorrentResult[]> {
+    if (this.newznab) return this.searchNewznab(this.newznab, query, filters);
     try {
-      // Determine which categories to search
-      // Priority: filters.categories > filters.category > defaultCategory
-      let categoriesToSearch: number[];
-      if (filters?.categories && filters.categories.length > 0) {
-        categoriesToSearch = filters.categories;
-      } else if (filters?.category) {
-        categoriesToSearch = [filters.category];
-      } else {
-        categoriesToSearch = [this.defaultCategory];
-      }
+      const categoriesToSearch = this.categoriesFor(filters);
 
       const params: Record<string, any> = {
         query,
@@ -166,7 +184,7 @@ export class ProwlarrService {
         params.indexerIds = filters.indexerIds;
       }
 
-      const response = await this.client.get('/search', { params });
+      const response = await this.getOnServer('/search', { params, timeout: PROWLARR_SEARCH_TIMEOUT });
       logger.info(` Raw API response: ${response.data.length} results`);
 
       // Debug: Log first raw result to see structure and protocol field
@@ -199,25 +217,9 @@ export class ProwlarrService {
           return transformed;
         })
         .filter((result: TorrentResult | null) => result !== null) as TorrentResult[];
+      this.logForeignProxyLinks(results);
 
-      // Filter by protocol based on configured download client
-      let filtered = await this.filterByProtocol(results);
-
-      // Apply additional filters
-
-      if (filters?.minSeeders) {
-        // Only apply seeder filter to torrent results (NZB results don't have seeders)
-        filtered = filtered.filter((r) => {
-          // Skip filter for NZB results (undefined seeders)
-          if (r.seeders === undefined) return true;
-          return r.seeders >= (filters.minSeeders || 0);
-        });
-      }
-
-      if (filters?.maxResults) {
-        filtered = filtered.slice(0, filters.maxResults);
-      }
-
+      const filtered = await this.applyFilters(results, filters);
       logger.info(`Search for "${query}" returned ${filtered.length} results`);
 
       return filtered;
@@ -229,6 +231,50 @@ export class ProwlarrService {
     }
   }
 
+  /** Priority: filters.categories > filters.category > the audiobook category */
+  private categoriesFor(filters?: SearchFilters): number[] {
+    if (filters?.categories && filters.categories.length > 0) return filters.categories;
+    if (filters?.category) return [filters.category];
+    return [this.defaultCategory];
+  }
+
+  /** Protocol filter (configured download clients), then minSeeders (torrents only) and maxResults */
+  private async applyFilters(results: TorrentResult[], filters?: SearchFilters): Promise<TorrentResult[]> {
+    let filtered = await this.filterByProtocol(results);
+    if (filters?.minSeeders) {
+      // NZB results have no seeders: never filtered by them
+      filtered = filtered.filter((r) => r.seeders === undefined || r.seeders >= (filters.minSeeders || 0));
+    }
+    if (filters?.maxResults) {
+      filtered = filtered.slice(0, filters.maxResults);
+    }
+    return filtered;
+  }
+
+  /** A Newznab server is one indexer (id 1): a search limited to other ids sends nothing */
+  private async searchNewznab(backend: NewznabBackend, query: string, filters?: SearchFilters): Promise<TorrentResult[]> {
+    if (filters?.indexerIds && filters.indexerIds.length > 0 && !filters.indexerIds.includes(1)) return [];
+    try {
+      const results = await backend.search(query, this.categoriesFor(filters));
+      const filtered = await this.applyFilters(results, filters);
+      logger.info(`Search for "${query}" returned ${filtered.length} results`);
+      return filtered;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      logger.error(`Indexer search failed: ${message}`);
+      throw new Error(`Indexer search failed: ${message}`);
+    }
+  }
+
+  /** One line per search when Prowlarr published its download links on another address (a proxy rewriting Host). */
+  private logForeignProxyLinks(results: TorrentResult[]): void {
+    const base = parseProwlarrBase(this.baseUrl);
+    const origins = foreignProxyLinkOrigins(results.map((r) => r.downloadUrl), base);
+    if (base && origins.length > 0) {
+      logger.info(`Prowlarr published download links on ${origins.join(', ')}; using the configured address ${base.origin} instead`);
+    }
+  }
+
   /**
    * Search with query variations, then deduplicate by guid.
    * First pass: "title author" then "title" (blank author: "title" once; no query is ever empty).
@@ -236,12 +282,15 @@ export class ProwlarrService {
    * without punctuation inside its words, then without its subtitle, each as "variation author"
    * then "variation", stopping at the first query that names the title. Skipped for an exact
    * title (custom search terms) and when every first-pass query failed.
+   * `stats` (optional out-param): every query sent and every one that failed, so callers can tell
+   * "nothing found" from "the search failed" (#522).
    */
   async searchWithVariations(
     title: string,
     author: string,
     filters?: SearchFilters,
-    options: SearchVariationOptions = {}
+    options: SearchVariationOptions = {},
+    stats: SearchStats = newSearchStats()
   ): Promise<TorrentResult[]> {
     const allResults: TorrentResult[] = [];
     const sent: string[] = [];
@@ -249,6 +298,7 @@ export class ProwlarrService {
 
     const run = async (query: string): Promise<TorrentResult[]> => {
       sent.push(query);
+      stats.queriesSent++;
       try {
         const results = await this.search(query, filters);
         logger.info(`Query "${query}" returned ${results.length} results`);
@@ -257,7 +307,9 @@ export class ProwlarrService {
         return results;
       } catch (error) {
         logger.error(`Query "${query}" failed: ${error instanceof Error ? error.message : 'Unknown error'}`);
-        // Continue with other queries even if one fails
+        // Continue with other queries even if one fails; the caller sees the failure in stats
+        stats.queriesFailed++;
+        stats.failures.push({ query, message: searchErrorMessage(error) });
         return [];
       }
     };
@@ -298,15 +350,59 @@ export class ProwlarrService {
   }
 
   /**
-   * Get list of configured indexers
+   * Get list of configured indexers. A redirect off the configured server sends nothing more and
+   * counts as "answered, not Prowlarr". Every request follows redirects this way (`getOnServer`).
    */
-  async getIndexers(): Promise<Indexer[]> {
+  async getIndexers(options: { timeout?: number } = {}): Promise<Indexer[]> {
+    if (this.newznab) return this.newznab.listIndexers();
+    let data: unknown;
     try {
-      const response = await this.client.get('/indexer');
-      return response.data;
+      data = (await this.getOnServer('/indexer', { timeout: options.timeout })).data;
     } catch (error) {
       logger.error('Failed to get indexers', { error: error instanceof Error ? error.message : String(error) });
-      throw new Error('Failed to get indexers from Prowlarr');
+      throw new ProwlarrIndexerListError(axios.isAxiosError(error) && !!error.response);
+    }
+    if (!Array.isArray(data)) {
+      logger.error('Failed to get indexers: the reply is not an indexer list');
+      throw new ProwlarrIndexerListError(true);
+    }
+    return data as Indexer[];
+  }
+
+  /** A key-carrying API GET (`path` under `/api/v1`) that follows redirects only on the configured server */
+  private getOnServer(path: string, options: { params?: Record<string, unknown>; timeout?: number } = {}): Promise<AxiosResponse> {
+    return this.followOnServer(path, (url, firstHop) => this.client.get(url, {
+      ...(firstHop && options.params ? { params: options.params } : {}),
+      maxRedirects: 0,
+      ...(options.timeout ? { timeout: options.timeout } : {}),
+    }));
+  }
+
+  /**
+   * Sends `send` with `maxRedirects: 0` and follows each redirect by hand while it stays on the
+   * configured server (`sameServerRedirect`), up to MAX_SOURCE_REDIRECT_HOPS. A followed hop goes
+   * to the Location as given (its query included; params only go with the first hop). A redirect
+   * anywhere else sends nothing more and rejects with the 3xx error, as any failed request.
+   */
+  private async followOnServer(start: string, send: (url: string, firstHop: boolean) => Promise<AxiosResponse>): Promise<AxiosResponse> {
+    const base = parseProwlarrBase(this.baseUrl);
+    let url = start;
+    for (let hop = 0; ; hop++) {
+      try {
+        return await send(url, hop === 0);
+      } catch (error) {
+        const reply = (error as { response?: { status?: number; headers?: Record<string, unknown> } } | null)?.response;
+        const status = reply?.status;
+        if (!status || status < 300 || status >= 400 || hop >= MAX_SOURCE_REDIRECT_HOPS) throw error;
+        const current = url.startsWith('/') ? `${this.baseUrl}/api/v1${url}` : url;
+        const location = reply?.headers?.location;
+        const next = sameServerRedirect(location, current, base);
+        if (!next) {
+          logger.warn(`Not following a redirect from ${urlForLog(current)} to ${redirectHostForLog(location, current)}: only the configured server gets the API key`);
+          throw error;
+        }
+        url = next;
+      }
     }
   }
 
@@ -314,8 +410,9 @@ export class ProwlarrService {
    * Test connection to Prowlarr
    */
   async testConnection(): Promise<boolean> {
+    if (this.newznab) return this.newznab.ping();
     try {
-      await this.client.get('/health');
+      await this.getOnServer('/health');
       return true;
     } catch (error) {
       logger.error('Connection test failed', { error: error instanceof Error ? error.message : String(error) });
@@ -327,8 +424,9 @@ export class ProwlarrService {
    * Get indexer statistics
    */
   async getStats(): Promise<IndexerStats> {
+    if (this.newznab) throw new Error('Indexer statistics are not available for a Newznab server');
     try {
-      const response = await this.client.get('/indexerstats');
+      const response = await this.getOnServer('/indexerstats');
       return response.data;
     } catch (error) {
       logger.error('Failed to get stats', { error: error instanceof Error ? error.message : String(error) });
@@ -342,102 +440,45 @@ export class ProwlarrService {
    * Uses true RSS feed endpoint to avoid burdening indexers with searches
    */
   async getRssFeed(indexerId: number): Promise<TorrentResult[]> {
+    if (this.newznab) return this.getNewznabRss(this.newznab, indexerId);
     try {
       // Prowlarr RSS endpoint: /{indexerId}/api?apikey={key}&t=search&cat=3030
       const rssUrl = `${this.baseUrl}/${indexerId}/api`;
 
-      const response = await axios.get(rssUrl, {
-        params: {
-          apikey: this.apiKey,
-          t: 'search',
-          cat: this.defaultCategory.toString(),
-          limit: 100,
-          extended: 1,
-        },
+      const params = { apikey: this.apiKey, t: 'search', cat: this.defaultCategory.toString(), limit: 100, extended: 1 };
+      // The key rides in the query: a redirect that keeps it is followed only on the configured server
+      const response = await this.followOnServer(rssUrl, (url, firstHop) => axios.get(url, {
+        ...(firstHop ? { params } : {}),
         headers: {
           'User-Agent': RMAB_USER_AGENT,
         },
         timeout: DOWNLOAD_CLIENT_TIMEOUT,
+        maxRedirects: 0,
         responseType: 'text', // Get XML as text
-      });
+      }));
 
-      // Parse XML RSS feed
-      const parser = new XMLParser({
-        ignoreAttributes: false,
-        attributeNamePrefix: '@_',
-        allowBooleanAttributes: true,
-        // Decode numeric references (&#39;, &#x27;, &#233;) plus a short list of named ones
-        // (&nbsp;, dashes, curly quotes, &hellip;, currency, &copy;/&reg;/&trade;) in titles/authors.
-        // Other named entities (e.g. &eacute;) stay as-is. fast-xml-parser 5.6+ needs this for numeric ones.
-        htmlEntities: true,
-      });
-
-      const parsed = parser.parse(response.data);
-
-      // Extract items from RSS feed
-      const items = parsed?.rss?.channel?.item || [];
-      const itemsArray = Array.isArray(items) ? items : [items];
-
-      // Transform RSS items to TorrentResult format
-      const results: TorrentResult[] = [];
-
-      for (const item of itemsArray) {
-        if (!item) continue;
-
-        try {
-          // Extract torznab attributes
-          const attrs = Array.isArray(item['torznab:attr']) ? item['torznab:attr'] : [item['torznab:attr']];
-          const getAttr = (name: string) => {
-            const attr = attrs.find((a: any) => a?.['@_name'] === name);
-            return attr?.['@_value'];
-          };
-
-          const seeders = parseInt(getAttr('seeders') || '0', 10);
-          const peers = parseInt(getAttr('peers') || '0', 10);
-          const leechers = Math.max(0, peers - seeders);
-
-          // Extract metadata from title
-          const metadata = this.extractMetadata(item.title || '');
-
-          // Extract download URL
-          const downloadUrl = item.link || item.enclosure?.['@_url'] || '';
-
-          // Skip torrents without a valid download URL
-          if (!downloadUrl || typeof downloadUrl !== 'string' || downloadUrl.trim() === '') {
-            logger.warn(` Skipping torrent "${item.title || 'Unknown'}" - missing download URL`);
-            continue;
-          }
-
-          const result: TorrentResult = {
-            indexer: item.prowlarrindexer?.['#text'] || item.prowlarrindexer || 'Unknown',
-            indexerId: indexerId,
-            title: item.title || '',
-            size: parseInt(item.size || '0', 10),
-            seeders,
-            leechers,
-            publishDate: item.pubDate ? new Date(item.pubDate) : new Date(),
-            downloadUrl: downloadUrl.trim(),
-            infoUrl: item.comments || undefined,  // RSS feeds often have comments field with info URL
-            infoHash: getAttr('infohash'),
-            guid: item.guid || '',
-            format: metadata.format,
-            bitrate: metadata.bitrate,
-            hasChapters: metadata.hasChapters,
-          };
-
-          results.push(result);
-        } catch (error) {
-          logger.error('Failed to parse RSS item', { error: error instanceof Error ? error.message : String(error) });
-          // Continue with other items
-        }
-      }
-
+      // An <error> reply or a page that is not a feed gives no results, as it always has
+      const { results } = parseFeed(response.data, { mode: 'prowlarr', indexerId });
       logger.info(`RSS feed for indexer ${indexerId} returned ${results.length} results`);
 
       return results;
     } catch (error) {
       logger.error(`Failed to get RSS feed for indexer ${indexerId}`, { error: error instanceof Error ? error.message : String(error) });
       throw new Error(`Failed to get RSS feed: ${error instanceof Error ? error.message : 'Unknown error'}`);
+    }
+  }
+
+  /** Newznab RSS: the latest audiobook releases (a search without `q`) of the one indexer, id 1 */
+  private async getNewznabRss(backend: NewznabBackend, indexerId: number): Promise<TorrentResult[]> {
+    if (indexerId !== 1) return [];
+    try {
+      const results = await backend.search(undefined, [this.defaultCategory], DOWNLOAD_CLIENT_TIMEOUT); // as Prowlarr RSS
+      logger.info(`RSS feed for indexer ${indexerId} returned ${results.length} results`);
+      return results;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      logger.error(`Failed to get RSS feed for indexer ${indexerId}: ${message}`);
+      throw new Error(`Failed to get RSS feed: ${message}`);
     }
   }
 
@@ -568,7 +609,7 @@ export class ProwlarrService {
       }
 
       // Extract metadata from title
-      const metadata = this.extractMetadata(result.title);
+      const metadata = extractReleaseMetadata(result.title);
 
       // Extract flags from result
       const flags = this.extractFlags(result);
@@ -646,42 +687,6 @@ export class ProwlarrService {
 
     return flags;
   }
-
-  /**
-   * Extract audiobook metadata from torrent title
-   */
-  private extractMetadata(title: string): {
-    format?: 'M4B' | 'M4A' | 'MP3' | 'FLAC';
-    bitrate?: string;
-    hasChapters?: boolean;
-  } {
-    const upperTitle = title.toUpperCase();
-
-    // Detect format
-    let format: 'M4B' | 'M4A' | 'MP3' | 'FLAC' | undefined;
-    if (upperTitle.includes('M4B')) {
-      format = 'M4B';
-    } else if (upperTitle.includes('M4A')) {
-      format = 'M4A';
-    } else if (upperTitle.includes('MP3')) {
-      format = 'MP3';
-    } else if (upperTitle.includes('FLAC')) {
-      format = 'FLAC';
-    }
-
-    // Detect bitrate (e.g., "64kbps", "128 KBPS")
-    const bitrateMatch = title.match(/(\d+)\s*kbps/i);
-    const bitrate = bitrateMatch ? `${bitrateMatch[1]}kbps` : undefined;
-
-    // M4B typically has chapters
-    const hasChapters = format === 'M4B' ? true : undefined;
-
-    return {
-      format,
-      bitrate,
-      hasChapters,
-    };
-  }
 }
 
 // Singleton instance
@@ -702,13 +707,13 @@ export function invalidateProwlarrService(): void {
 export async function getProwlarrService(): Promise<ProwlarrService> {
   if (!prowlarrService) {
     const { getProwlarrConnection } = await import('./prowlarr-connection');
-    const { baseUrl, apiKey } = await getProwlarrConnection();
+    const { baseUrl, apiKey, serverType } = await getProwlarrConnection();
 
     if (!apiKey) {
-      throw new Error('Prowlarr API key not configured');
+      throw new Error(serverType === 'newznab' ? 'Indexer server API key not configured' : 'Prowlarr API key not configured');
     }
 
-    prowlarrService = new ProwlarrService(baseUrl, apiKey);
+    prowlarrService = new ProwlarrService(baseUrl, apiKey, serverType);
 
     // Test connection
     const isConnected = await prowlarrService.testConnection();

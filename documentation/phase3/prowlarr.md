@@ -8,7 +8,9 @@ Indexer aggregator for searching multiple torrent/usenet indexers simultaneously
 
 **Base:** `http://prowlarr:9696/api/v1`
 **Auth:** `X-Api-Key` header
-**Connection settings:** `getProwlarrConnection()` (`src/lib/integrations/prowlarr-connection.ts`): `prowlarr_url` → `PROWLARR_URL` → `http://prowlarr:9696`; `prowlarr_api_key` → `PROWLARR_API_KEY`
+**Connection settings:** `getProwlarrConnection()` (`src/lib/integrations/prowlarr-connection.ts`): `prowlarr_url` → `PROWLARR_URL` → `http://prowlarr:9696`; `prowlarr_api_key` → `PROWLARR_API_KEY`; `prowlarr_server_type` → `serverType` (absent = Prowlarr)
+**Server type:** a Newznab server (one indexer, NZBHydra2) may sit at the Prowlarr URL. Decided only at Test and save (Prowlarr list first; `t=caps` only when that address answered but not as Prowlarr); never probed at runtime, so a Prowlarr outage keeps today's errors. See [newznab.md](./newznab.md)
+**RSS parsing:** `parseFeed` in `newznab-feed.ts` (Prowlarr mode output pinned by `tests/fixtures/prowlarr-rss-golden.json`; an `<error>` reply or HTML gives no results, no throw)
 **Download links:** results carry proxy links `<prowlarr>/{indexerId}/download?apikey=…&link=…`. The key is stripped before results reach the browser and only re-sent to that path shape on the configured origin ([download-clients.md](./download-clients.md#source-fetch--prowlarr-key-scoping))
 
 **GET /search?query={q}&categories=3030&indexerIds={ids}** - Search indexers (3030 = audiobooks, ids = comma-separated indexer IDs)
@@ -18,9 +20,9 @@ Indexer aggregator for searching multiple torrent/usenet indexers simultaneously
 
 ## Search Strategy
 
-**Search Query:** `searchWithVariations(title, author, filters, { exactTitle })` (`src/lib/integrations/prowlarr.service.ts`, query helpers in `prowlarr-query-variations.ts`)
+**Search Query:** `searchWithVariations(title, author, filters, { exactTitle }, stats?)` (`src/lib/integrations/prowlarr.service.ts`, query helpers in `prowlarr-query-variations.ts`)
 - First pass, per indexer group, sequentially: `"title author"` then `"title"`; results merged and deduplicated by guid
-- The second query runs even when the first returns results; a failed query is logged and skipped
+- The second query runs even when the first returns results; a failed query is skipped and counted in `stats` (see Failed Searches)
 - Blank author (or both queries identical after trimming, ignoring case) → `"title"` once; a blank query is never sent
 - **Fallback pass (#316):** only when the first pass returned nothing that names the title (no result holds 80% of the title's words before its subtitle; close to ranking's Stage 1 coverage, with apostrophes and numbers folded the same way, but always with English stop words, and a number's `. ` also starts a subtitle, where ranking splits at `:` only). Variations, each as `"variation author"` then `"variation"`, skipping any query already sent; stops at the first query whose results name the title:
   1. Stripped: only when a word has punctuation inside it; apostrophes fold (`Anarchist's` → `Anarchists`, `L'intruse` → `L intruse`), other punctuation → space (`Op-Center` → `Op Center`)
@@ -61,6 +63,25 @@ interface TorrentResult {
 }
 ```
 
+## Failed Searches (#522)
+
+A query that throws is counted, never taken for "nothing found". Helpers: `src/lib/utils/indexer-search-failures.ts`.
+- **Stats out-param:** `SearchStats { queriesSent, queriesFailed, failures: [{ query, message }] }`, filled by `searchWithVariations`; callers pass one per indexer group and sum them (`addGroupSearch`). A group whose call throws counts as one failed search, query `(whole group)`; an ebook route whose whole indexer search throws before any group was counted, `(indexer search)` (`recordRunFailure`; a throw after the groups, in ranking say, adds nothing)
+- **Message:** error message only (`Request failed with status code 400`, `timeout of 30000ms exceeded`): the `Failed to search Prowlarr: ` or `Indexer search failed: ` (Newznab) prefix dropped, any `scheme://…` masked as `[url]`, 200 chars max, never the request URL. A reply that is not a valid feed gives a fixed message (`<server> sent a reply that is not a valid feed`; Prowlarr RSS: `The reply is not a valid feed`) with none of the reply in it; a Newznab `<error>` reply shows the server's own description, key removed
+- **Automatic search** (audiobook `SearchIndexers`, ebook `SearchEbook` job loggers, so in System Logs): one `warn` per failed search `Indexer search failed: "<query>" (<group description>): <message>`, then `warn` `N of M indexer searches failed`. Results from the searches that answered are ranked and used as before
+- **Request `errorMessage`** (`noResultsMessage`), only when nothing usable was found:
+
+| Case | errorMessage |
+|---|---|
+| none failed | unchanged (`No torrents/nzbs found. Will retry automatically.`, `No quality matches found. …`, `No ebook found on <sources>. …`) |
+| some failed | `No torrents/nzbs found (2 of 5 indexer searches failed; see System Logs). Will retry automatically.` (same suffix on the quality and ebook messages) |
+| all failed | `All 5 indexer searches failed (see System Logs). Will retry automatically.` (`The indexer search failed …` for 1); ebook with Anna's Archive on: prefixed `No ebook found on Anna's Archive. ` |
+| all blocked | unchanged (`No usable releases — N candidates tried, all blocked`) |
+
+- **Interactive search** (all four routes: `requests/[id]/interactive-search`, `audiobooks/search-torrents`, both `interactive-search-ebook`): response `searchFailures: { failed, total, errors }` (up to 3 distinct messages), absent when none failed. Route loggers write the same warn lines to the container log (not System Logs: only job loggers persist)
+- **Failed grab (download link fetch, #298):** the message names Prowlarr when the configured Prowlarr address answered (401/403 add a reverse-proxy login hint: search uses `<base>/api/v1`, grabs use `<base>/<number>/download`), the indexer when a redirect target answered; host, redirect count and `WWW-Authenticate` scheme go to the job log only. See [download-clients.md](download-clients.md#source-fetch--prowlarr-key-scoping)
+- **UI:** `SearchFailureNotice` (amber, `role="status"`) in `InteractiveTorrentSearchModal`: `2 of 5 indexer searches failed, so results may be incomplete.` above the results (or above "No results found" when the rest found nothing), or `All N indexer searches failed, so no indexer results could be fetched.` with "Search Again" in place of the empty state; `Error: <messages>` below. Hooks (`useRequests.ts`) expose `searchFailures` next to `error`
+
 ## Config
 
 - `indexer.prowlarr_url`
@@ -71,7 +92,8 @@ interface TorrentResult {
 - 401: Invalid API key
 - 429: Rate limit (exponential backoff, max 3 retries)
 - 503: Service unavailable
-- Timeout: 30s per search
+- Timeout: 180s per search (`PROWLARR_SEARCH_TIMEOUT`, #601: one search waits on every indexer), on the `/search` GET used by every automatic and interactive search; `/indexer`, `/health`, `/indexerstats` and RSS keep the 60s `DOWNLOAD_CLIENT_TIMEOUT`
+- Redirects: every key-carrying call (`/search`, `/indexer`, `/health`, `/indexerstats`, RSS) sends `maxRedirects: 0` and follows a redirect by hand (`followOnServer`) only on the configured server: same host name and port, or http → https on that host name on port 443 (`sameServerRedirect`), max 5 hops, each hop to the `Location` as given (query kept). A redirect elsewhere sends nothing more: one warn line (both hosts only), and the call fails as any failed request
 
 ## Manual & Interactive Search
 
@@ -93,6 +115,7 @@ interface TorrentResult {
 - Shows table with: rank, title, size, quality score, seeders, indexer, publish date
 - Editable title field allows search refinement
 - Available for same statuses as manual search
+- A non-admin on a `denied` request → 403 `RequestDenied` (also for Select Torrent, #232); admins can search and pick for it
 - User clicks "Download" button to select specific torrent
 
 **Select Torrent** (`POST /api/requests/{id}/select-torrent`)
@@ -122,6 +145,7 @@ interface TorrentResult {
 - First match triggers search job (no duplicates)
 
 ## Fixed Issues
+- **#522** (#224 follow-up): a failed indexer query was logged by the module logger only (not in System Logs) and dropped, so the request read "No torrents/nzbs found" and interactive search "No results found". Failures are now counted, logged to the job and shown (see Failed Searches)
 - **#316:** titles with an apostrophe ("The Dungeon Anarchist's Cookbook") found nothing on indexers whose names drop it. Fallback pass sends the stripped title; ranking folds apostrophes (#466). Includes PR #304's subtitle-free query (colon split, guarded against an empty base, custom terms left intact)
 
 ## Tech Stack

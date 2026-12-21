@@ -6,7 +6,7 @@
  * Usage: node e2e/fixtures/generate.mjs --out <dir> [--manifest <file>] [--metadata <file>] [--ffmpeg <bin>]
  *   --metadata  JSON { "<asin>": { title, author, narrator, runtimeMin } } used instead of Audnexus (offline).
  * Writes <out>/<fixtureId>/<files> and <out>/index.json (books + fixture file lists with sizes).
- * Output is small (well under 2 MB total). Nothing here is committed.
+ * Output is about 10 MB in all (phm-mp3-128-long, 9 min of 44.1 kHz stereo, is most of it). Nothing here is committed.
  */
 
 import fs from 'node:fs';
@@ -62,8 +62,8 @@ function ffmpeg(bin, args) {
   execFileSync(bin, ['-hide_banner', '-loglevel', 'error', '-y', ...args], { stdio: ['ignore', 'ignore', 'pipe'] });
 }
 
-function tone(i) {
-  return `sine=frequency=${220 + 110 * i}:sample_rate=22050`;
+function tone(i, sampleRate = 22050) {
+  return `sine=frequency=${220 + 110 * i}:sample_rate=${sampleRate}`;
 }
 
 function genMp3Multi(bin, dir, def, book) {
@@ -71,8 +71,8 @@ function genMp3Multi(bin, dir, def, book) {
   for (let n = 1; n <= def.tracks; n++) {
     const file = `${String(n).padStart(2, '0')} - Chapter ${n}.mp3`;
     ffmpeg(bin, [
-      '-f', 'lavfi', '-i', `${tone(n)}:duration=${def.seconds}`,
-      '-ac', '1', '-c:a', 'libmp3lame', '-b:a', def.bitrate ?? '32k', '-id3v2_version', '3',
+      '-f', 'lavfi', '-i', `${tone(n, def.sampleRate)}:duration=${def.seconds}`,
+      '-ac', String(def.channels ?? 1), '-c:a', 'libmp3lame', '-b:a', def.bitrate ?? '32k', '-id3v2_version', '3',
       '-metadata', `title=Chapter ${n}`,
       '-metadata', `album=${book.title}`,
       '-metadata', `album_artist=${book.author}`,
@@ -105,6 +105,35 @@ function genM4bChapters(bin, dir, def, book) {
   return [file];
 }
 
+/**
+ * #511: an m4b with an attached cover and chapters over 487 s (22.05 kHz AAC silence, ~16 kB/s).
+ * `def.chapters`: [[title, seconds], ...]. Tags are not the book's (the spec tells the tagged copy
+ * from the source by them). Audio and mux are separate runs; the mux pins the timescale (as ffmpeg 8).
+ */
+function genM4bCoverChapters(bin, dir, def, book) {
+  const file = `${safeName(book.title)}.m4b`;
+  const audio = path.join(dir, '.audio.m4a');
+  const cover = path.join(dir, '.cover.jpg');
+  const metaFile = path.join(dir, '.chapters.txt');
+  const total = def.chapters.reduce((s, [, sec]) => s + sec, 0);
+  ffmpeg(bin, ['-f', 'lavfi', '-i', 'anullsrc=r=22050:cl=mono', '-t', String(total), '-c:a', 'aac', '-b:a', '16k', audio]);
+  ffmpeg(bin, ['-f', 'lavfi', '-i', 'color=c=red:s=64x64:d=1', '-frames:v', '1', cover]);
+  const meta = [';FFMETADATA1', 'title=Fixture Source Title', 'album=Fixture Source Title', 'artist=Fixture Source Author', 'album_artist=Fixture Source Author'];
+  let start = 0;
+  for (const [title, sec] of def.chapters) {
+    meta.push('[CHAPTER]', 'TIMEBASE=1/1000', `START=${start * 1000}`, `END=${(start + sec) * 1000}`, `title=${title}`);
+    start += sec;
+  }
+  fs.writeFileSync(metaFile, `${meta.join('\n')}\n`);
+  ffmpeg(bin, [
+    '-i', audio, '-i', cover, '-i', metaFile,
+    '-map', '0:a', '-map', '1:v', '-map_metadata', '2', '-map_chapters', '2', '-c', 'copy', '-disposition:v:0', 'attached_pic',
+    '-movie_timescale', '1000', '-f', 'mp4', path.join(dir, file),
+  ]);
+  for (const f of [audio, cover, metaFile]) fs.rmSync(f);
+  return [file];
+}
+
 function genWrong(dir) {
   fs.writeFileSync(path.join(dir, 'readme.txt'), 'Not an audiobook. fake-arr wrong-files fixture.\n');
   fs.writeFileSync(path.join(dir, 'sample.nfo'), 'Release notes for a fixture that contains no audio.\n');
@@ -129,6 +158,7 @@ export async function generate({ out, manifest, metadata, ffmpeg: bin }) {
     let files;
     if (def.kind === 'mp3-multi') files = genMp3Multi(bin, dir, def, book);
     else if (def.kind === 'm4b-chapters') files = genM4bChapters(bin, dir, def, book);
+    else if (def.kind === 'm4b-cover-chapters') files = genM4bCoverChapters(bin, dir, def, book);
     else if (def.kind === 'wrong') files = genWrong(dir);
     else throw new Error(`fixture ${id}: unknown kind ${def.kind}`);
     fixtures[id] = {

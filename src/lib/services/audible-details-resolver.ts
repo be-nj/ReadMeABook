@@ -47,13 +47,16 @@ async function getShelfRegions(): Promise<AudibleRegion[]> {
 export async function resolveAudiobookDetails(
   asin: string,
   preferredRegion?: AudibleRegion,
+  options?: { fillSeries?: boolean },
 ): Promise<ResolvedAudiobookDetails | null> {
   const tried = new Set<string>();
 
   const attempt = async (region: AudibleRegion | undefined): Promise<ResolvedAudiobookDetails | null> => {
     if (region && tried.has(region)) return null;
     const service = getAudibleService(region);
-    const audiobook = await service.getAudiobookDetails(asin);
+    const audiobook = options
+      ? await service.getAudiobookDetails(asin, options)
+      : await service.getAudiobookDetails(asin);
     // The global service only knows its region after its first call initialized it.
     // Region bookkeeping must never fail a successful fetch.
     let answered: AudibleRegion | undefined = region;

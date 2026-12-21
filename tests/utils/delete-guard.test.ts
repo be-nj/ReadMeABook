@@ -50,6 +50,14 @@ describe('assertSafeToDelete', () => {
       ctx = { targetPath: target, mediaDir: media, downloadRoots: [downloads], otherRoots: [dir('bookdrop')] };
     });
 
+    it("protects a shelf's media folder like the media dir (multi-library)", async () => {
+      const shelf = dir('media-de');
+      const shelfCtx = { ...ctx, shelfMediaDirs: [shelf] };
+      await expectRefused(dir('media-de', 'Autor', 'Buch'), shelfCtx, /inside the media library/);
+      await expectRefused(shelf, shelfCtx, /configured root/);
+      await expect(assertSafeToDelete(dir('downloads', 'Buch'), shelfCtx)).resolves.toEqual(expect.any(String));
+    });
+
     it('allows a download folder inside the download dir', async () => {
       await expect(assertSafeToDelete(dir('downloads', 'Book.Name'), ctx)).resolves.toEqual(expect.any(String));
     });

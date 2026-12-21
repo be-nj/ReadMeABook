@@ -12,6 +12,7 @@ const prismaMock = createPrismaMock();
 const requireAuthMock = vi.hoisted(() => vi.fn());
 const requireAdminMock = vi.hoisted(() => vi.fn());
 const configServiceMock = vi.hoisted(() => ({
+  get: vi.fn(),
   setMany: vi.fn(),
   setManyAtomic: vi.fn(),
   clearCache: vi.fn(),
@@ -36,9 +37,8 @@ const downloadClientManagerMock = vi.hoisted(() => ({
   testConnection: vi.fn(),
 }));
 
-vi.mock('@/lib/db', () => ({
-  prisma: prismaMock,
-}));
+vi.mock('@/lib/db', () => ({ prisma: prismaMock }));
+vi.mock('@/lib/integrations/indexer-server-detect', () => ({ detectIndexerServer: vi.fn(async () => ({ serverType: 'prowlarr', answered: true })) }));
 
 vi.mock('@/lib/middleware/auth', () => ({
   requireAuth: requireAuthMock,
@@ -414,6 +414,7 @@ describe('Admin settings core routes', () => {
         serverUrl: 'http://abs',
         apiToken: 'token',
         libraryId: 'lib',
+        ebookLibraryId: 'ebook-lib',
         triggerScanAfterImport: true,
       }),
     };
@@ -423,7 +424,10 @@ describe('Admin settings core routes', () => {
     const payload = await response.json();
 
     expect(payload.success).toBe(true);
-    expect(configServiceMock.setMany).toHaveBeenCalled();
+    expect(configServiceMock.setMany).toHaveBeenCalledWith(expect.arrayContaining([
+      { key: 'audiobookshelf.library_id', value: 'lib' },
+      { key: 'audiobookshelf.ebook_library_id', value: 'ebook-lib' },
+    ]));
   });
 });
 

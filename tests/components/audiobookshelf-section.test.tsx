@@ -74,8 +74,9 @@ describe('AudiobookshelfSection — shelves', () => {
 
     // Three library checkboxes, one checked.
     const checkboxes = screen.getAllByRole('checkbox').filter((c) => (c as HTMLInputElement).type === 'checkbox');
-    // 3 library checkboxes + one store checkbox per Audible region of the enabled shelf + 1 "trigger scan" checkbox
-    expect(checkboxes).toHaveLength(3 + Object.keys(AUDIBLE_REGIONS).length + 1);
+    // 3 library checkboxes + one store checkbox per Audible region of the enabled shelf +
+    // "trigger scan", the Audible language filter and the requester tags
+    expect(checkboxes).toHaveLength(3 + Object.keys(AUDIBLE_REGIONS).length + 3);
 
     // The enabled de-lib row shows its fields; en-lib (disabled) does not.
     const deRow = rowFor('Hörbücher');

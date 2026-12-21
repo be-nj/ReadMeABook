@@ -12,9 +12,9 @@ Audiobook metadata for discovery, search, and detail pages. Split by access patt
 
 ## Architecture
 
-- **Curated HTML (refresh job only):** the three methods called solely by `audible-refresh.processor.ts` (`getPopularAudiobooks`, `getNewReleases`, `getCategoryBooks`) scrape Audible's storefront HTML to inherit editorial curation. Beefed-up retry/backoff knobs (12 retries, 3-min jittered cap) handle 503 storms patiently on the nightly job without slowing healthy users.
+- **Curated HTML (refresh job only):** the three methods called solely by `audible-refresh.processor.ts` (`getPopularAudiobooks`, `getNewReleases`, `getCategoryBooks`) scrape Audible's storefront HTML to inherit editorial curation. Beefed-up retry/backoff knobs (12 retries, 3-min jittered cap) handle 503 storms patiently on the nightly job without slowing healthy users. Storefront yields 0 books for a category (empty page, or every retry failed) → `getCategoryBooks` falls back to the catalog API (`audible-category-fallback.ts`, below). A section whose fetch returns nothing keeps its previous list (see [home-sections.md](../features/home-sections.md#refresh-processor-unified-storage)).
 - **JSON catalog API (real-time):** `search`, `searchByAuthorAsin`, `getCategories` (categories listing), and `fetchAudibleDetailsFromApi` (per-ASIN fallback); series search (`audible-series-search.ts`, [own doc](./audible-series-search.md)). Same endpoint used by the official Audible mobile apps. No authentication, no API key, no user credentials, no special headers.
-- **Audnexus (per-ASIN):** `getAudiobookDetails` and `getRuntime` prefer Audnexus, with catalog API fallback for `getAudiobookDetails`.
+- **Audnexus (per-ASIN):** `getAudiobookDetails` and `getRuntime` prefer Audnexus, with catalog API fallback for `getAudiobookDetails`. Both look up only an ASIN-shaped value (`ASIN_PATTERN`, `src/lib/utils/asin.ts`); any other value returns null with no Audnexus or catalog request.
 - **Series fill** (`audible-series-fill.ts`, `SeriesFill`, one per service): Audnexus result without a series → `series`/`seriesPart`/`seriesAsin` from `/1.0/catalog/products/{asin}` (same region), only when the chosen entry has a non-empty title, all three or none; every other field stays Audnexus. `getAudiobookDetails(asin, { fillSeries: false })` skips it (bulk-import scan, BookDate `matchToAudnexus`, organize tag lookup when the series is stored).
 - **`www.audible.<tld>`:** Used by HTML refresh scraping, by the series detail page (`audible-series.ts`, `/series/{asin}`), and by `getBaseUrl()` for "View on Audible" link generation.
 
@@ -27,17 +27,26 @@ Audiobook metadata for discovery, search, and detail pages. Split by access patt
 | Popular | `/adblbestsellers` | `pageSize=50`, `page=<n>` (omitted on first page) |
 | New releases | `/newreleases` | `pageSize=50`, `page=<n>` (omitted on first page) |
 | Category books | `/search` | `node=<categoryId>&pageSize=50&sort=popularity-rank&page=<n>` |
+| Category books, fallback (`apiClient`) | `/1.0/catalog/products` | `category_id=<categoryId>&products_sort_by=BestSellers&num_results=50&page=<n>` (0-based) + `CATALOG_RESPONSE_GROUPS` |
 
 Parsed via cheerio. Selectors: `.productListItem` (popular/new releases), `.s-result-item, .productListItem` (categories).
+
+**Category fallback** (`fetchCategoryBooksFromCatalog`, `src/lib/integrations/audible-category-fallback.ts`):
+- Runs only when the storefront scrape collected 0 books; works for any category id, top-level or sub-category.
+- `fetchWithRetry` on `apiClient` (5 retries), rows mapped by `mapCatalogProduct` (carry `language`).
+- Region language, always (as `searchByAuthorAsin`): a product is kept only when its `language` is one of the region's `acceptedLanguageValues`; other languages and no language (mostly podcasts) are left out.
+- Admin language filter (#259): applied afterwards by the refresh processor, the same as on storefront rows. Fallback rows always pass it (their language is the region's), so on and off save the same rows.
+- Up to `ceil(limit / 50) * 2` pages (filtering drops part of each page); stops at the limit or a page shorter than 50; ASINs deduped.
+- A failed catalog page ends the fallback with what earlier pages collected (`[]` if the first fails); logged.
 
 ### Real-time (JSON catalog API — `apiClient`, baseURL `api.audible.<tld>`)
 
 | Operation | Endpoint | Key params |
 |---|---|---|
-| Search | `/1.0/catalog/products` | `keywords=<q>` |
+| Search | `/1.0/catalog/products` | `keywords=<q>`, `title=`, `author=`, `narrator=` ([filters](#search-filters-title--author--narrator)) |
 | Series search | `/1.0/catalog/products` | `keywords=<q>`, then `asins=<series ASINs>` ([audible-series-search.md](./audible-series-search.md)) |
 | Author books | `/1.0/catalog/products` | `author=<name>` (name, NOT ASIN) |
-| Categories listing | `/1.0/catalog/categories` | (none) |
+| Categories listing | `/1.0/catalog/categories` | `categories_num_levels=2` (top level + `children`, [home-sections.md](../features/home-sections.md)) |
 | Single product | `/1.0/catalog/products/{asin}` | — |
 | Audnexus (per-ASIN) | `https://api.audnex.us/books/{asin}` | `region={audnexusParam}` |
 
@@ -45,6 +54,12 @@ Parsed via cheerio. Selectors: `.productListItem` (popular/new releases), `.s-re
 - `num_results` — max **50** (service constant `AUDIBLE_PAGE_SIZE = 50`)
 - `page` — **0-indexed at the API** (service public interface is 1-indexed; the service subtracts 1 at the call site). See Gotchas.
 - `response_groups=<CATALOG_RESPONSE_GROUPS>`
+
+### Search filters (title / author / narrator)
+- `GET /api/audiobooks/search?q=&title=&author=&narrator=&page=`: needs `q` (or `query`) or at least one non-blank filter; all four trimmed (whitespace = absent); otherwise 400 `ValidationError`, no Audible call. Each filter at most `SEARCH_FILTER_MAX_LENGTH` (200) characters, else 400 `Title, author and narrator are each limited to 200 characters`. Response shape unchanged.
+- `src/lib/utils/search-filters.ts`: `readSearchFilters` (only the three names, trimmed, blanks dropped), `catalogSearchParams` (`keywords` = trimmed `q`; with no `q`, a Title filter is also sent as `keywords`; then the filters under the same names), `overlongSearchFilters` (route length check), `searchQueryString` (client), `describeSearch` (logs, empty message).
+- `search(query, page, { filters })`: other callers (bulk import, BookDate, shelf sync, Discord) pass no filters, so their request is unchanged. No other route parameter reaches the catalog request.
+- Matching is Audible's; `title`/`narrator` are undocumented catalog parameters. Filters combine with each other and with `keywords`, so `total_results` and paging count only matches. Word matching in names; `title=` alone is loose (live, `Dune`: 28/50 titles hold the word, 28 without an author), hence the title-as-keywords rule (`Dune`: 45/50, 2 without an author). The admin language filter applies as on any search.
 
 ## `response_groups` Constant
 
@@ -108,7 +123,7 @@ Configurable Audible region for accurate metadata matching across international 
 |---|---|---|---|---|---|
 | `it` | `italiano` | `Di:` / `Letto da:` | `Durata:` | `5 ore e 54 min` (`1 ora`) | `italiano`, `italian` |
 
-- `keepsLanguage(language, config)`: accepted language, or no language at all (never treated as foreign). Series search ranks by it; the shared rule for a language filter.
+- `keepsLanguage(language, config)`: accepted language, or no language at all (never treated as foreign). Series search ranks by it; `partitionByLanguage` applies it for the admin language filter ([audible-language-filter.md](audible-language-filter.md)).
 - Italian labels (author, narrator, length, language `Lingua:`, release date `Data di pubblicazione:`) were read off audible.it bestsellers, new releases, category search and series pages. `ratingPatterns` / `ratingTextSelector` (`su 5`) and promo `descriptionExcludePatterns` are inferred; no current code path reads them.
 - Hour pattern `(\d+)\s*or[ae]\b` requires a word end, so `3 orecchie` is not read as hours.
 
@@ -153,6 +168,7 @@ Configurable Audible region for accurate metadata matching across international 
 - Service: `src/lib/integrations/audible.service.ts`
 - Series detail (HTML): `src/lib/integrations/audible-series.ts` (fetch/orchestration), `src/lib/integrations/audible-series-parsers.ts` (Cheerio parsing)
 - Series search (catalog API): `src/lib/integrations/audible-series-search.ts`, `audible-series-rank.ts`
+- Category fallback (catalog API): `src/lib/integrations/audible-category-fallback.ts`
 - Config: `src/lib/services/config.service.ts`
 - API: `src/app/api/admin/settings/audible/route.ts`
 
@@ -171,12 +187,15 @@ Roughly 40% of requests return the **modern** layout, the rest **legacy**. The s
 | Description | `#series-about adbl-text-block` (read `<p>` only — `[slot="title"]` is a heading) | `.bc-expander-content` |
 | Cover | first row's `adbl-product-image img` | `.productListItem img` |
 | Tags, similar series | `adbl-chip.related-tag`, `adbl-product-carousel#SeriestoSeries` (identical in both) | same |
+| Position (#599) | `series-header` attribute ("1. Titel", "Book N", "Vol. N") | `h2` label, only when the title came from `h3`/`.bc-heading` and the h2 is label-shaped |
 
 **Critical:** carousel content describes *other* series. `outsideCarousel()` excludes `adbl-product-carousel` descendants from book-count, rating, cover and row selection — the "Listeners also enjoyed" carousel carries its own `slot="child-count"` values.
 
 Modern rows yield strictly richer data (`releaseDate` as `YYYY-MM-DD`, `language`, real narrator arrays, author ASIN). Legacy rows carry a `Release date: MM-DD-YY` label (.com) that is not parsed, so legacy books are undated (new-releases-only watches skip them until a dated layout is served). `parseSeriesBooks()` returns legacy results only when zero modern rows parse.
 
 `scrapeSeriesPage()` logs a warning when the header reports books but zero rows parse — that signals Audible changed its markup again.
+
+Positions are stored normalized in `seriesPart` ("1", "1.5"; ranges = unknown) via `normalizePosition()`; every row is stamped `seriesAsin` = the page's series ASIN. Catalog rows (search, author books) run the sequence through `normalizePosition()` too (`pickCatalogSeries`); a range stays raw, so it reads as unknown. A debug line logs the layout and how many rows carry a label. Fallback `fillSeriesPositions()` (`audible-series-positions.ts`, run inside the heal on series views): candidates = unlabelled rows local dedup would merge, plus unlabelled rows a work links to another row in view (from the heal's one `work_asins` lookup, titles may differ). One catalog batch call per 50 candidates (`asins=…&response_groups=series&num_results=N`, 3 s deadline each, no retry) reads the `series[]` entry matching the page's series ASIN. 24 h cache per region:series ASIN:ASIN (a book in two series keeps each position); a non-transient failure (e.g. HTTP 400) is cached as unknown for that chunk; 15 min pause after 429/401/403/5xx/timeout, separate from the details fill pause (each pauses on its own failures); failure = positions unknown.
 
 ## Unified Matching (`audiobook-matcher.ts`)
 
@@ -204,6 +223,8 @@ Discovery views (search, author books, series detail) collapse duplicate Audible
 
 1. **Local pass — `deduplicateAndCollectGroups()`** (`src/lib/utils/deduplicate-audiobooks.ts`)
    - Stateless, in-memory. Keys books by normalized title + sorted narrator set + duration (±max(5%, 10 min) tolerance), with subtitle compatibility to keep distinct series entries separate.
+   - Volume veto (`src/lib/utils/series-volume.ts`, #599): a book joins a sub-group only if it is a different volume of no member. Levels: **heal** = same series (`seriesAsin`, else normalized series name) + both positions known + different; **dedup** = heal + "Band/Book/Vol./… N" at the end of subtitle vs subtitle or title vs title with the same non-empty series-name prefix; **collapse** = dedup + bare trailing title number. Unknown on either side = compatible (re-listings keep merging).
+   - `DedupGroup.persistable` = positions settled (every member has a position, or none is in a series). Unsettled merges are display-only.
    - Picks a canonical representative per group by `metadataScore()` (cover + rating + duration + description + narrator + release date + genres).
    - Emits `DedupGroup[]` describing every multi-ASIN collapse → handed to `persistDedupGroups()` for the works table.
 
@@ -211,18 +232,29 @@ Discovery views (search, author books, series detail) collapse duplicate Audible
    - Async DB lookup. Reads `work_asins` for every ASIN in the local-passed list and collapses any books sharing a `workId` to one representative (same `metadataScore()` ranking).
    - Catches duplicates the local pass misses: source-metadata divergence (e.g. HTML scraper captured different narrators), cross-page splits (paginated series), or non-matching field shapes.
    - Degrades gracefully — returns the input unchanged on DB failure (view still renders).
+   - Never collapses known different volumes: `partitionVolumes()` (collapse level, anchor = canonical ASIN in view, else first) splits each work in memory. No writes.
+
+3. **Heal — `detachVetoedAsins()`** (`src/lib/services/works-heal.ts`, #599)
+   - Runs on the pre-dedup rows, awaited before persist/collapse (series, search, author routes) and before the owned check (watched series and authors, `healDedupeAndPersist()`). `detachVetoedAsins(rows, seriesAsin?)` never throws and returns the rows; with `seriesAsin` it fills positions first (see the fallback above). Search is optional-auth, so unauthenticated GETs can trigger it (bounded, idempotent). Watched authors: the new-only list heals only after the entire list's groups are written (no concurrent writes).
+   - Per work with 2+ rows in view and its canonical ASIN in view (`canonicalByWork()`: the lowest flagged ASIN, same rule as the collapse; a work whose canonical is out of view is skipped): `partitionVolumes()` at heal level; each non-anchor class moves to a new work (title/author from the class anchor, even when that row cannot move) in one transaction: `work.create` → `updateMany where asin in class AND workId = stale`; count 0 → rollback (concurrent view or rerun). Sequential, only `source = 'dedup_auto'` rows move, the anchor never moves. Partial count commits (benign split).
+   - Known flap (bounded, self-correcting): when the catalog has no series data for two volumes they count as settled (`positionsSettled`), so search can save their merge; the next series view (labels or the fallback) heals it again.
+   - Re-listing into an outside work: a group joins a single touched work that holds outside ASINs without checking those ASINs (as before #599); if that work wrongly links another volume, the next series view heals it.
 
 ### Works Table Schema
 - `Work { id, title, author }` — one row per logical book
 - `WorkAsin { id, workId, asin, narrator?, durationMinutes?, isCanonical, source, createdAt }` — many ASINs per Work
 
 ### Population Layers
-- **Layer 1 (auto):** `persistDedupGroups()` writes whenever the local pass finds a duplicate. Merges across pre-existing works when a new group spans them.
+- **Layer 1 (auto):** `persistDedupGroups()` writes groups with `persistable !== false`, each in its own try. Merge rule (#599): a touched work is absorbed only if all its ASINs are in the group; at most one touched work may hold outside ASINs (it is the target). With 2+ such works: no merge, unlinked group ASINs join the canonical ASIN's work (nothing written if the canonical ASIN is unlinked). Rows move by `asin in group`; only works left empty are deleted (`asins: { none: {} }`). New rows use `createMany({ skipDuplicates: true })`; a new work whose rows were all taken meanwhile is deleted.
 - **Layer 2 (seed):** `seedAsin()` writes a single-ASIN work at request creation time, ensuring every requested ASIN has an entry to grow from.
 
 ### Read Paths
 - **`collapseByExistingWorks()`** — view-level collapse (this section).
-- **`getSiblingAsins()`** — library availability matching (`audiobook-matcher.ts`), request-creation duplicate prevention (`request-creator.service.ts`), ignored-audiobook expansion. Returns sibling ASINs grouped by input ASIN.
+- **`getSiblingAsins()`** — library availability matching (`audiobook-matcher.ts`, incl. `getAvailableAsins()` for "hide available"), request-creation duplicate prevention (`request-creator.service.ts`), watched-list owned check, ignored-audiobook expansion. Returns sibling ASINs grouped by input ASIN. A wrong link here hides a book everywhere, which is why persisting needs settled positions.
+- **Collapsed-card editions** (`src/lib/utils/collapsed-card-editions.ts`): owned check in the five dedup call sites reads the view's own `DedupGroup.allAsins`, not the works table: a card is owned when any edition merged into it (or a works sibling of one) is in the library. Covers display-only groups (`persistable: false`) and groups whose background persist has not landed.
+  - Catalog (series, search, author routes): `enrichAudiobooksWithMatches(books, userId, editionsByCard(groups))` → `markOwnedViaEditions()`: `isAvailable` + `plexGuid` follow the library item; the card keeps the representative's ASIN and data. Best-effort (error = unchanged). Returns card ASIN → library item `{asin, plexGuid}`; with the works-sibling expansion's hits these go to `getOpenIssuesByAsins(asins, ownedThrough, ownItemByCard)` (same single query): `hasReportedIssue` is also true when the book linked to that item (`absItemId`/`plexGuid`) or the book with its ASIN (ignoring case) has an open issue (reports from such a card land there, #639). `ownItemByCard` (card ASIN → `plexGuid` of its direct match): the item's own card is also true when the book linked to its item has an open issue (a report from it lands there first).
+  - Watched series/authors: `dedupeAndPersist()` returns `groups`; `getOwnedAsins(withEditionAsins(...))` + `isCardOwned()` skip the representative when another merged edition is owned.
+  - Not used by `request-creator.service.ts` (ASIN + works siblings only) or the non-dedup views (popular, new releases, categories).
 
 ### Narrator Capture in HTML Scrapers
 - HTML scrapers (`audible-series.ts`, the two `parse*Items` parsers in `audible.service.ts`) capture **all** narrator anchors via `extractAllNarrators()` (`src/lib/utils/extract-narrator.ts`). Multi-narrator productions render each name as its own `<a href="?searchNarrator=...">` link; capturing only the first (prior bug) made co-narrated audiobooks fail to dedup. Order is not significant — `normalizeNarrator()` sorts before comparison.
@@ -230,9 +262,9 @@ Discovery views (search, author books, series detail) collapse duplicate Audible
 ### Wired Routes
 - `src/app/api/audiobooks/search/route.ts`
 - `src/app/api/authors/[asin]/books/route.ts`
-- `src/app/api/series/[asin]/route.ts`
+- `src/app/api/series/[asin]/route.ts` (the heal gets the series ASIN, so it fills positions first)
 
-Watched-list background jobs (`watched-lists.service.ts`) run the local pass only — they don't render a view, and the downstream `request-creator.service.ts` already does sibling-aware dedup at request creation time.
+Five dedup call sites persist groups: the three routes above, watched series and watched authors (`watched-lists-releases.ts`). All five heal first. Watched-list jobs run the local pass only (no collapse) — they don't render a view, and the downstream `request-creator.service.ts` already does sibling-aware dedup at request creation time.
 
 ## Database-First Approach
 
@@ -343,6 +375,18 @@ interface AuthorBooksResult {
 - PostgreSQL (`audible_cache`, `audible_cache_categories`)
 
 ## Fixed Issues
+
+**Series volumes merged as duplicates and remembered (#599, 2026-11-15)**
+- **Problem:** Vols 1-3 of a German light-novel series (same title, narrator, ~500 min) showed as one book; vols 2/3 counted as owned once vol 1 was in the library.
+- **Root cause:** Local dedup never read positions; series page rows dropped the position label; every multi-ASIN group was persisted and merged all works it touched, so one false merge stuck and leaked through `getSiblingAsins()`.
+- **Fix:** Position labels + volume veto + persist only settled groups + merge rule + heal on the five call sites (see Dedup & Works Table). Trade-off: a re-listing group with series data on only some members no longer persists.
+- **Location:** `series-volume.ts`, `deduplicate-audiobooks.ts`, `audible-series-parsers.ts`, `audible-series.ts`, `audible-series-positions.ts`, `works.service.ts`, `works-heal.ts`, `watched-lists-releases.ts`, the three routes.
+
+**Home sections emptied by one failed nightly refresh (#507, 2026-11-02)**
+- **Problem:** After a night when the storefront answered `Request failed (503)` through all 12 retries, the job logged `fetched 0 books` and the category section showed "No audiobooks yet" until a later good night.
+- **Root cause:** `persistSectionBooks` deleted a section's rows before checking that the fetch returned anything, and counted the category as synced. The storefront's 503s are intermittent; nothing in the request was shown to cause them.
+- **Fix:** A fetch with 0 books (before the language filter) keeps the section's previous rows, logs one warning naming the section, and isn't counted in `categoriesSynced` (popular, new releases and categories). `getCategoryBooks` falls back to the catalog API's bestsellers for the category when the storefront yields 0 books. A category that is genuinely empty keeps its last list.
+- **Location:** `src/lib/processors/audible-refresh.processor.ts`, `src/lib/integrations/audible-category-fallback.ts` (new), `audible.service.ts`; tests `tests/processors/audible-refresh.processor.test.ts`, `tests/processors/audible-refresh-language.test.ts`, `tests/integrations/audible-category-fallback.test.ts`.
 
 **Author pages missing books (#310 part 1, 2026-10-27)**
 - **Problem:** Author pages (e.g. J.R.R. Tolkien) and entire-catalog watched authors stopped before the end of the author's catalog.

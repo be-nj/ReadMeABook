@@ -41,6 +41,7 @@ vi.mock('@/lib/integrations/prowlarr.service', () => ({
 describe('processSearchEbook indexer search query', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    prismaMock.request.updateMany.mockResolvedValue({ count: 1 }); // start-of-job guard (#601)
     configServiceMock.getAudibleRegion.mockResolvedValue('us');
     configServiceMock.get.mockImplementation(async (key: string) => {
       if (key === 'ebook_sidecar_preferred_format') return 'epub';
@@ -87,7 +88,7 @@ describe('processSearchEbook indexer search query', () => {
       indexerIds: [1],
       minSeeders: 0,
       maxResults: 100,
-    });
+    }, undefined, expect.any(Object));
     expect(result.success).toBe(true);
     expect(jobQueueMock.addDownloadJob).toHaveBeenCalledWith(
       'req-9',
@@ -97,7 +98,7 @@ describe('processSearchEbook indexer search query', () => {
   });
 
   it('uses custom search terms in place of the title and keeps the author', async () => {
-    prismaMock.request.update.mockResolvedValue({ customSearchTerms: 'Custom Terms' });
+    prismaMock.request.findUnique.mockResolvedValue({ customSearchTerms: 'Custom Terms' });
     prowlarrMock.searchWithVariations.mockResolvedValue([]);
 
     const { processSearchEbook } = await import('@/lib/processors/search-ebook.processor');
@@ -111,7 +112,9 @@ describe('processSearchEbook indexer search query', () => {
     expect(prowlarrMock.searchWithVariations).toHaveBeenCalledWith(
       'Custom Terms',
       'Real Author',
-      expect.objectContaining({ categories: [7020], indexerIds: [1] })
+      expect.objectContaining({ categories: [7020], indexerIds: [1] }),
+      undefined,
+      expect.any(Object)
     );
   });
 });

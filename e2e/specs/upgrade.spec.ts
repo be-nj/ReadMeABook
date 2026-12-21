@@ -2,7 +2,7 @@
  * Component: E2E upgrade spec (last release seeded on fresh volumes → branch image on the same volumes)
  * Documentation: documentation/testing/e2e-harness.md
  *
- * run.mjs --upgrade-from <tag> runs this file twice: E2E_PHASE=upgrade-seed on the release image,
+ * run.mjs --upgrade-from <tag> --offline-fixtures runs this file twice: E2E_PHASE=upgrade-seed on the release image,
  * then E2E_PHASE=upgrade-verify on the branch image. Both phases use image-generated secrets that
  * persist in the config volume (the real upgrade path). Exact per-table row counts are taken by
  * run.mjs on the host (docker exec psql) after each phase; this spec covers the app-level checks.
@@ -11,6 +11,7 @@
 import { test, expect } from '@playwright/test';
 import { env, writeEvidence, waitFor, fakeArr, snap, urls, loginAdminUi, Rmab, execBridgeAvailable, EXEC_BRIDGE_SKIP } from '../lib/harness';
 import { psql, sqlStr } from './regressions/242-helpers';
+import { setTagging } from './regressions/232-tag-helpers';
 
 const phase = process.env.E2E_PHASE;
 
@@ -18,6 +19,9 @@ const phase = process.env.E2E_PHASE;
 const WATCH = { authorAsin: 'B0E2EUPGAU', authorName: 'Pellam Ostrowyne', seriesAsin: 'B0E2EUPGSE', seriesTitle: 'The Lanternwick Papers (E2E)' };
 
 test.skip(phase !== 'upgrade-seed' && phase !== 'upgrade-verify', 'upgrade spec only runs via run.mjs --upgrade-from');
+
+/** What a request card shows of its book (#325a: unchanged until a library scan follows it). */
+const shownBook = (a: { title?: string; author?: string; narrator?: string | null; coverArtUrl?: string | null } | undefined) => ({ title: a?.title, author: a?.author, narrator: a?.narrator ?? null, coverArtUrl: a?.coverArtUrl ?? null });
 
 test('upgrade-seed: seed requests on the release image', async () => {
   test.skip(phase !== 'upgrade-seed');
@@ -35,6 +39,7 @@ test('upgrade-seed: seed requests on the release image', async () => {
   await rmab.post('/api/user/watched-series', { seriesAsin: WATCH.seriesAsin, seriesTitle: WATCH.seriesTitle });
   writeEvidence('upgrade/before.json', {
     statuses: Object.fromEntries(requests.requests.map((r) => [r.audiobook?.audibleAsin, r.status])),
+    shown: Object.fromEntries(requests.requests.map((r) => [r.audiobook?.audibleAsin, shownBook(r.audiobook)])),
     health: await (await fetch(`${urls.rmab()}/api/health`)).json().catch(() => null),
   });
 });
@@ -53,6 +58,24 @@ test('upgrade-verify: branch image keeps requests, logins and decryptable secret
   for (const r of requests.requests) {
     const was = before.statuses[r.audiobook?.audibleAsin];
     if (was === 'failed' || was === 'available') expect.soft(r.status, `status of ${r.audiobook?.title}`).toBe(was);
+  }
+
+  // #325a: the startup schema sync added audiobooks.library_asin (nullable), null on every row, and
+  // every request shows its book exactly as before (the overlay needs a value only a scan writes).
+  const shownBefore = before.shown;
+  const shownAfter = Object.fromEntries(requests.requests.map((r) => [r.audiobook?.audibleAsin, shownBook(r.audiobook)]));
+  writeEvidence('upgrade/325a-shown.json', { before: shownBefore, after: shownAfter, libraryAsins: requests.requests.map((r) => r.audiobook?.libraryAsin ?? null) });
+  expect.soft(shownAfter, 'request cards show their books as before').toEqual(shownBefore);
+  expect.soft(requests.requests.map((r) => r.audiobook?.libraryAsin ?? null), 'effective libraryAsin null').toEqual(requests.requests.map(() => null));
+  if (execBridgeAvailable()) {
+    const column = psql("select is_nullable from information_schema.columns where table_name = 'audiobooks' and column_name = 'library_asin'");
+    const set = psql('select count(*) from audiobooks where library_asin is not null');
+    const rows = psql("select concat_ws('|', (select count(*) from requests), (select count(*) from audiobooks))");
+    writeEvidence('upgrade/325a-column.json', { column, set, rows });
+    expect(column, 'audiobooks.library_asin exists, nullable').toBe('YES');
+    expect(set, 'library_asin null on every seeded row').toBe('0');
+  } else {
+    test.info().annotations.push({ type: 'skipped-check', description: `library_asin: ${EXEC_BRIDGE_SKIP}` });
   }
 
   // Encrypted settings still decrypt: an interactive search needs the stored Prowlarr key, and
@@ -91,6 +114,66 @@ test('upgrade-verify: branch image keeps requests, logins and decryptable secret
   } else {
     test.info().annotations.push({ type: 'skipped-check', description: `new_releases_since: ${EXEC_BRIDGE_SKIP}` });
   }
+  // #232: the startup schema sync added requests.approval_bypassed_by (nullable), NULL on every
+  // seeded row. Required, never skipped: without the exec bridge this check fails (soft, so the
+  // checks below still run and report).
+  expect.soft(execBridgeAvailable(), `approval_bypassed_by: ${EXEC_BRIDGE_SKIP}`).toBe(true);
+  if (execBridgeAvailable()) {
+    const column = psql("select is_nullable from information_schema.columns where table_name = 'requests' and column_name = 'approval_bypassed_by'");
+    const rows = psql('select count(*) from requests');
+    const set = psql('select count(*) from requests where approval_bypassed_by is not null');
+    writeEvidence('upgrade/232-approval-bypassed-by.json', { column, rows, set });
+    expect(column, 'requests.approval_bypassed_by exists, nullable').toBe('YES');
+    expect(Number(rows), 'seeded requests').toBeGreaterThanOrEqual(3);
+    expect(set, 'approval_bypassed_by NULL on every seeded row').toBe('0');
+  }
+  // #542: the startup schema sync added requests."explicit" (NOT NULL, default false), false on
+  // every seeded row, and the request list carries it. Required like the check above.
+  expect.soft(execBridgeAvailable(), `explicit: ${EXEC_BRIDGE_SKIP}`).toBe(true);
+  if (execBridgeAvailable()) {
+    const column = psql("select concat_ws('|', is_nullable, column_default) from information_schema.columns where table_name = 'requests' and column_name = 'explicit'");
+    const rows = psql('select count(*) from requests');
+    const set = psql('select count(*) from requests where "explicit"');
+    const listed = (await rmab.get<{ requests: { explicit?: unknown }[] }>('/api/requests?take=100')).requests.map((r) => r.explicit);
+    writeEvidence('upgrade/542-explicit.json', { column, rows, set, listed });
+    expect(column, 'requests.explicit exists, NOT NULL, default false').toBe('NO|false');
+    expect(Number(rows), 'seeded requests').toBeGreaterThanOrEqual(3);
+    expect(set, 'explicit false on every seeded row').toBe('0');
+    expect(listed.length > 0 && listed.every((v) => v === false), 'GET /api/requests rows carry explicit: false').toBe(true);
+  }
+  // #231: the startup schema sync added users.discord_user_id (nullable, unique), NULL on every
+  // seeded row. Required like the checks above.
+  expect.soft(execBridgeAvailable(), `discord_user_id: ${EXEC_BRIDGE_SKIP}`).toBe(true);
+  if (execBridgeAvailable()) {
+    const column = psql("select is_nullable from information_schema.columns where table_name = 'users' and column_name = 'discord_user_id'");
+    const users = psql('select count(*) from users');
+    const set = psql('select count(*) from users where discord_user_id is not null');
+    const index = psql("select indexdef from pg_indexes where tablename = 'users' and indexdef like '%UNIQUE%(discord_user_id)%'");
+    writeEvidence('upgrade/231-discord-user-id.json', { column, users, set, index });
+    expect(column, 'users.discord_user_id exists, nullable').toBe('YES');
+    expect(Number(users), 'seeded users').toBeGreaterThanOrEqual(1);
+    expect(set, 'discord_user_id NULL on every seeded row').toBe('0');
+    expect(index, 'unique index on users.discord_user_id').toMatch(/^CREATE UNIQUE INDEX \S+ ON public\.users USING btree \(discord_user_id\)$/);
+  }
+  // #231: the startup schema sync added requests.discord_cards (Json, nullable), NULL on every
+  // seeded row (only the running bot writes it). Required like the checks above.
+  expect.soft(execBridgeAvailable(), `discord_cards: ${EXEC_BRIDGE_SKIP}`).toBe(true);
+  if (execBridgeAvailable()) {
+    const column = psql("select concat_ws('|', is_nullable, data_type) from information_schema.columns where table_name = 'requests' and column_name = 'discord_cards'");
+    const rows = psql('select count(*) from requests');
+    const set = psql('select count(*) from requests where discord_cards is not null');
+    writeEvidence('upgrade/231-discord-cards.json', { column, rows, set });
+    expect(column, 'requests.discord_cards exists, nullable, jsonb').toBe('YES|jsonb');
+    expect(Number(rows), 'seeded requests').toBeGreaterThanOrEqual(3);
+    expect(set, 'discord_cards NULL on every seeded row').toBe('0');
+  }
+  // #624: the startup schema sync added requests.access_request (NOT NULL, default false), false on
+  // every seeded row. Then (Audiobookshelf only: requester tags are an Audiobookshelf setting), with
+  // requester tags on, a second user's request for the seeded book in the library is an access request
+  // (201, no download record); that user and row are removed again so run.mjs's exact row counts still
+  // compare. Under --backend plex only the column is checked. Required like the checks above.
+  expect.soft(execBridgeAvailable(), `access_request: ${EXEC_BRIDGE_SKIP}`).toBe(true);
+  if (execBridgeAvailable()) await verifyAccessRequestColumn(rmab);
 
   const search = await rmab.post<any>(`/api/requests/${failed.id}/interactive-search`, {});
   writeEvidence('upgrade/interactive-search.json', search);
@@ -103,3 +186,48 @@ test('upgrade-verify: branch image keeps requests, logins and decryptable secret
   await page.goto('/requests');
   await snap(page, 'upgrade', 'requests-after-upgrade');
 });
+
+async function verifyAccessRequestColumn(rmab: Rmab) {
+  const column = psql("select concat_ws('|', data_type, is_nullable, column_default) from information_schema.columns where table_name = 'requests' and column_name = 'access_request'");
+  const rows = psql('select count(*) from requests');
+  const set = psql('select count(*) from requests where access_request');
+  const checkColumn = () => {
+    expect(column, 'requests.access_request exists, boolean, NOT NULL, default false').toBe('boolean|NO|false');
+    expect(Number(rows), 'seeded requests').toBeGreaterThanOrEqual(3);
+    expect(set, 'access_request false on every seeded row').toBe('0');
+  };
+  if (env('E2E_BACKEND') === 'plex') {
+    writeEvidence('upgrade/624-access-request.json', { backend: 'plex', column, rows, set, access: 'skipped: requester tags are Audiobookshelf only' });
+    return checkColumn();
+  }
+  const books = await fakeArr.books();
+  const phm = await rmab.findRequest(books.phm.asin);
+  if (phm && phm.status !== 'available') {
+    await rmab.triggerScheduledJob('plex_recently_added_check');
+    await waitFor('phm available', async () => (await rmab.findRequest(books.phm.asin))?.status === 'available', { timeoutMs: 180_000, intervalMs: 3_000 }).catch(() => null);
+  }
+  const phmStatus = (await rmab.findRequest(books.phm.asin))?.status ?? null;
+  const name = `u624${Date.now().toString(36).slice(-5)}`;
+  const made = await rmab.raw('POST', '/api/admin/users', { username: name, password: `e2e-${name}-pass` });
+  const userId: string = (await made.json()).user.id;
+  const history = () => psql('select count(*) from download_history');
+  const historyBefore = history();
+  const access: Record<string, unknown> = {};
+  try {
+    expect((await rmab.raw('PUT', `/api/admin/users/${userId}`, { role: 'user', autoApproveRequests: false })).status).toBe(200);
+    await setTagging(rmab, true);
+    const login = await (await fetch(`${urls.rmab()}/api/auth/local/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: name, password: `e2e-${name}-pass` }) })).json();
+    const res = await new Rmab(login.accessToken).requestBook(books.phm).catch((e: Error) => ({ error: e.message }));
+    Object.assign(access, { res, historyAfter: history() });
+  } finally {
+    await setTagging(rmab, false).catch(() => undefined);
+    psql(`delete from requests where user_id = ${sqlStr(userId)}; delete from users where id = ${sqlStr(userId)};`);
+  }
+  writeEvidence('upgrade/624-access-request.json', { column, rows, set, phmStatus, historyBefore, access });
+  checkColumn();
+  expect.soft(phmStatus, 'precondition: the seeded book is available').toBe('available');
+  const req = (access.res as { request?: { accessRequest?: boolean; status?: string } }).request;
+  expect.soft(req?.accessRequest, `an access request: ${JSON.stringify(access.res)}`).toBe(true);
+  expect.soft(req?.status, 'waiting for approval').toBe('awaiting_approval');
+  expect.soft(access.historyAfter, 'no download record').toBe(historyBefore);
+}

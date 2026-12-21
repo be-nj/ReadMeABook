@@ -51,6 +51,8 @@ All-in-one Docker image for simple deployment. PostgreSQL + Redis + App in singl
 - Build guard: ELF arch byte of each binary must match `uname -m`, and `-version` must equal `FFMPEG_VERSION`
 - License: GPLv3 build (no nonfree/libfdk-aac); bundled lib versions at `/usr/local/share/ffmpeg/versions.json`
 - Bump: change tag + digest on the `FROM` line AND `ARG FFMPEG_VERSION` together, plus `FFMPEG_IMAGE` + `FFMPEG_VERSION` in `.github/workflows/pr-ci.yml` (PR Tests uses the same binaries)
+- 9.x MP4 remuxes need `-movie_timescale 1000` (#511: the LCM default overflows long chapters next to a cover); RMAB passes it when the mp4 muxer lists it ([file-organization.md](../phase3/file-organization.md#mp4-movie-timescale-511)). On any bump, run `tests/utils/metadata-tagger.chapters.integration.test.ts` and the e2e `511-chapters-cover` spec against the new binary
+- Outside the image: FFmpeg 5.0 or newer recommended; older builds work without the flag (they already write 1000)
 - **Fixed (#230):** previously an unpinned amd64-only tarball from johnvansickle.com (host outages broke builds; arm64 got amd64 binaries)
 
 **Stages (multi-stage, from PR #279 by ChaoticSciuridae):**
@@ -77,7 +79,7 @@ All-in-one Docker image for simple deployment. PostgreSQL + Redis + App in singl
 | `node_modules/{prisma,@prisma/engines,…}` + `.bin/prisma` | `prisma-cli`, ONE `COPY` merged into `node_modules` (a lone `.bin/prisma` copy flattens the symlink and the CLI can't find its wasm) |
 | `scripts/` | build context, explicit `COPY` |
 | `app-start.sh`, `redis-start.sh`, `postgres-start.sh`; `/entrypoint.sh` | `docker/unified/` |
-- Not shipped: devDependencies, untraced prod deps (`@next/swc-*`; msgpackr's native `@msgpackr-extract/*` binary, so bull's msgpackr uses its JS fallback), app source (`src/` except `src/generated/prisma`), `tests/`, `e2e/`, `screenshots/`, `documentation/`, `docker/`, root config/docs files, build `.next/cache`
+- Not shipped: devDependencies, untraced prod deps (`@next/swc-*`; msgpackr's native `@msgpackr-extract/*` binary, so bull's msgpackr uses its JS fallback), app source (`src/` except `src/generated/prisma`, `src/pages` included: the Pages route is compiled into `.next/server/pages`), `tests/`, `e2e/`, `screenshots/`, `documentation/`, `docker/`, root config/docs files, build `.next/cache`
 - Whole-project trace: routes that open admin-configured paths (`fs` on download/media dirs) make Turbopack trace the whole project root ("Dynamic filesystem access causes tracing of the whole project" build warnings). `next.config.ts` `outputFileTracingExcludes['*']` keeps the non-runtime paths above out of `.next/standalone`; the runtime guard fails the build if any of them reappears in `/app`
 - Foreign-platform prebuilds: every `node_modules/**/prebuilds/<platform>-<arch>/` except `linux-<build arch>` is deleted (bcrypt 6 ships all platforms; tracing copies the folder); a missing mapping for the arch fails the build
 
@@ -100,9 +102,10 @@ All-in-one Docker image for simple deployment. PostgreSQL + Redis + App in singl
 - Each resolved app external (not `next/…`) is also `require`d once, so a missing transitive dependency fails the build
 - bull: `lib/scripts/index.js` exports ≥20 commands, each with Lua `content` (bull 4 loads the precompiled `lib/scripts/<name>-<keys>.js`, not the `.lua` files). When `lib/commands/*.lua` is shipped (it arrives only via a broad route trace), each must have its `lib/scripts` entry; when absent the cross-check is skipped
 - Recovery also requires every `/app/scripts/lib/*.js`; `terminal-prompt.js` and `password-users.js` must exist
-- Layout: required runtime paths exist; none of the non-runtime paths (`src/{app,components,contexts,hooks,lib}`, `tests`, `e2e`, `screenshots`, `documentation`, `docker`, `dockerfile.unified`, `package-lock.json`, `tsconfig.json`) is in `/app`
+- Layout: required runtime paths exist; none of the non-runtime paths (`src/{app,pages,components,contexts,hooks,lib}`, `tests`, `e2e`, `screenshots`, `documentation`, `docker`, `dockerfile.unified`, `package-lock.json`, `tsconfig.json`) is in `/app`
 - Note: Next 16 `next build` uses Turbopack even with `TURBOPACK=0` (chunk names `[turbopack]_runtime.js`)
-- System users (uid:gid) are exactly `postgres=102:106`, `redis=101:105`, `node=1000:1000` (as shipped by 1.2.7 and later; the PUID/LXC sections below and host-side ownership rely on them)
+- System users (uid:gid) are exactly `postgres=102:106`, `redis=101:105`, `node=1000:1000` (as shipped by 1.2.7 and later; the PUID/LXC sections below and host-side ownership rely on them). `base` creates postgres and redis with these IDs before `apt-get install` (#626: postgresql-common 297+ creates postgres through systemd-sysusers, which picks 997, and redis then shifts); node comes from the node image. `base` installs `systemd-standalone-sysusers` (apt adds `systemd-standalone-tmpfiles`) so that dependency is met without full systemd and dbus (#638: no extra system accounts, no build-time `/etc/machine-id`)
+- No full systemd or dbus: fails when `/etc/machine-id` or `/var/lib/dbus/machine-id` is non-empty (an empty file passes), or `/usr/lib/systemd/systemd` or `/usr/bin/dbus-daemon` exists (#638; `systemdLeftovers` is unit-tested in `tests/docker/runtime-guard-systemd.test.ts`)
 - Prints `node <version> (napi, openssl)` for the build log
 - Builtins are skipped with `module.isBuiltin` (Node 24's `builtinModules` lists prefix-only modules such as `node:sqlite` only with the prefix)
 - Every ELF file in `/app` + ffmpeg/ffprobe has the build arch's `e_machine`; expects 1 schema engine, ≥2 `libquery_engine` copies, a bcrypt `.node` binding (bcrypt 5 `bcrypt_lib.node`, bcrypt 6 `prebuilds/linux-<arch>/bcrypt.*.node`)
@@ -158,6 +161,29 @@ All-in-one Docker image for simple deployment. PostgreSQL + Redis + App in singl
 
 **Logs:** All services output to stdout/stderr (visible in `docker logs`)
 
+## Shutdown Sequence
+
+- `docker stop` sends SIGTERM to supervisord (PID 1), which stops programs one at a time in reverse priority: app (30) → redis (20) → postgresql (10), waiting up to each program's `stopwaitsecs` (default 10 s) before SIGKILL
+- **app:** SIGTERM to `app-start.sh`, which forwards it to node and waits (trap + re-wait loop that survives `set -e`). It also starts a watchdog in its process group that SIGKILLs node at 6 s by wall clock (`APP_STOP_KILL_AFTER`) if node is still there, logged `[App] node did not stop within 6s, sending SIGKILL`. `stopwaitsecs=8` + `killasgroup=true`: at 8 s supervisord SIGKILLs the whole group (wrapper, node, ffmpeg), which leaves Redis and PostgreSQL about 2 s of a 10 s stop. No `stopasgroup`: it would SIGTERM a running ffmpeg at t=0 and fail its import
+- **node (`src/lib/startup/shutdown-coordinator.ts`, limits in `src/lib/constants/shutdown.ts`):** `app-start.sh` exports `NEXT_MANUAL_SIG_HANDLE=true`, so Next.js leaves SIGTERM/SIGINT to the coordinator (registered from `src/instrumentation.ts`). t = time since the signal:
+  1. t=0: process "stopping" flag (a job queue created now starts no workers); HTTP stops listening (`src/lib/startup/http-drain.ts`; server captured from the first request via `diagnostics_channel` `http.server.request.start`, which then only counts each response until its `close`; not captured → warn, sockets close at exit); Bull local pause without waiting (a failed pause is logged and running jobs still get the window); the Discord bot's `stop()` when its state exists (peeked, 0.4 s, alongside step 2, warn `Discord bot stop: …` if cut; [discord-bot.md](../integrations/discord-bot.md))
+  2. Until 3.5 s: running jobs (`whenCurrentJobsFinished`) and open requests finish; then `closeAllConnections()`. Whenever no response is open (at the stop, when the last one closes, and every 50 ms) `closeIdleConnections()` ends keep-alive connections with no request, so they never hold the stop. A response stays open until Node has handed all of it to the OS: Node's own `http.Server.close()` is not used, since its idle check closes a connection whose response is ended but still being written (cut mid-body on Linux)
+  3. Nothing running → queue `close()` (0.4 s). Jobs still running → each logged `left for retry on next start`, queue not closed (a job finishing in the last moments can still record itself); they stay active in Redis and rerun after the restart through Bull's stall check (30-60 s after start). A job cut twice is handled as in [jobs.md](../backend/services/jobs.md#shutdown-and-cut-jobs)
+  4. Job-row writes from the queue's `completed`/`failed` handlers flushed (0.4 s); Prisma `$disconnect()` + the job queue service's own Redis client (0.4 s). With jobs left, Bull's own Redis connections stay open until the process exits
+  5. `[Shutdown] Done in N ms (finished X, left Y for retry)`, exit 0. The steps end by 4.7 s (3.5 + 3 × 0.4, checked in `tests/docker/supervisord-config.test.ts`); the 5 s hard deadline (exit 1) only fires when the event loop ran late
+- **After node exits:** the wrapper logs `[App] node exited (status N)`, SIGTERMs its own process group (only after `kill -0` shows node gone; this also ends the watchdog), SIGKILLs what is left after 1 s (an ffmpeg mid-merge), exits with node's status. Zombies (exited, waiting for supervisord's next reap, e.g. the watchdog's orphaned `sleep`) are not counted. Also on a crash: supervisord's autorestart then reruns the job; its `reaped unknown pid` log line for the ended ffmpeg is expected
+- **Blocked or frozen event loop:** node's 5 s deadline is a timer and can't fire. The wrapper's watchdog SIGKILLs node at 6 s, the wrapper exits by ~7 s, and Redis and PostgreSQL get their stop signal inside a 10 s stop: in the e2e runs (E5, node SIGSTOPped) PostgreSQL logged a clean shutdown and the next start ran no recovery. A slow checkpoint on NAS storage can still overrun and end in WAL replay on the next start (no data loss): raise the stop timeout there. Running jobs rerun after the restart as in a crash
+- **Bare metal / `next start` without the env:** Next.js handles the signal and exits without waiting for jobs (one `[Shutdown]` line at start says so). Set `NEXT_MANUAL_SIG_HANDLE=true` to use the coordinator
+- **postgresql:** `stopsignal=INT` (fast shutdown: ends open sessions, writes a checkpoint, exits) + `stopwaitsecs=60` (`docker/unified/supervisord.conf`). The default SIGTERM is smart shutdown, which waits for every client
+- **redis:** default SIGTERM, 10 s
+- **Grace period:** worst case 8 + 10 + 60 = 78 s; published value 90 s. Measured `docker stop --time 10` (Docker Desktop, includes its CLI overhead): idle 1.6-2.1 s (node `Done in` ~0.5 s), with a job running 5.8-7.4 s, node frozen 8.8-9.3 s (in the container: app stopped 6.0 s after the signal, PostgreSQL shut down at 7.3-7.8 s), inside Docker's and Unraid's default 10 s; the grace period is headroom (slow checkpoint on NAS storage). Measured from Docker's SIGTERM kill event on the daemon's clock (e2e `540-stop`, four runs, one to five other stacks running): app's own part (to `[App] node exited`) idle 0.7-1.2 s, with a job running 3.6-4.4 s, node frozen 6.2 s (watchdog; 7.6 s once, when the Docker Desktop VM stalled and its 6 s sleep took 7.1 s); whole container (to its exit) idle 1.0-4.7 s, with a job running 4.9-7.3 s, node frozen 6.3-8.8 s. The container's spread is PostgreSQL's shutdown checkpoint (0.02-3.8 s, fsync under disk load), not the app
+  - Compose: `stop_grace_period: 90s` | `docker run`: `--stop-timeout 90`
+  - Unraid: every stop Unraid starts (Stop button, update, array stop) uses its global Docker Stop Timeout (Settings > Docker, default 10 s), not a per-container value. A normal stop fits in that; raise it for headroom
+- **Stop during startup:** until the entrypoint hands over to supervisord (first seconds of a start), PID 1 is bash and ignores SIGTERM, so Docker waits the full grace period (90 s with the setting, 10 s without) and then kills. Same outcome as before, only slower
+- **Clean stop logs:** `[Shutdown] SIGTERM received` → `[Shutdown] Done in …` → `[App] node exited (status 0)` → `stopped: app` → redis → `received fast shutdown request` … `database system is shut down`, no `terminating connection due to administrator command`; the next start has no `database system was not properly shut down` / `automatic recovery in progress`
+- **After updating from an older image:** the first start may still show one recovery. That was the old image's stop, not the new one
+- **External PostgreSQL** (`USE_EXTERNAL_POSTGRES=true`): the program is `exec sleep infinity`; SIGINT ends it like SIGTERM did
+
 ## Deployment
 
 ### Production (Pre-built Image)
@@ -167,6 +193,7 @@ All-in-one Docker image for simple deployment. PostgreSQL + Redis + App in singl
 services:
   readmeabook:
     image: ghcr.io/kikootwo/readmeabook:latest
+    stop_grace_period: 90s   # lets PostgreSQL shut down cleanly (see Shutdown Sequence)
     ports:
       - "3030:3030"
     volumes:
@@ -219,6 +246,7 @@ docker compose -f docker-compose.local.yml down
 ```bash
 docker run -d \
   --name readmeabook \
+  --stop-timeout 90 \
   -p 3030:3030 \
   -e PUID=1000 \
   -e PGID=1000 \
@@ -296,6 +324,7 @@ PostgreSQL requires that the database cluster owner have a specific username ("p
 services:
   readmeabook:
     image: ghcr.io/kikootwo/readmeabook:latest
+    stop_grace_period: 90s   # lets PostgreSQL shut down cleanly (see Shutdown Sequence)
     environment:
       PUID: 1000  # Your user ID
       PGID: 1000  # Your group ID
@@ -679,6 +708,8 @@ docker volume rm readmeabook-pgdata readmeabook-redis readmeabook-cache
 5. **No external DB access:** PostgreSQL bound to 127.0.0.1
 6. **No external Redis access:** Redis bound to 127.0.0.1
 7. **Use reverse proxy:** HTTPS termination (Nginx, Caddy, Traefik)
+8. **Client address behind a proxy:** sign-in, sign-up and token-login limits count per client address, read from the right of `X-Forwarded-For` (first public entry). Proxies should append to it (nginx `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`). Behind a tunnel (Cloudflare, Tailscale), Traefik or Caddy must trust the tunnel connector's address (Traefik `forwardedHeaders.trustedIPs`, Caddy `trusted_proxies`), or every client shares the connector's address and one address limit. A public hop in front of the local proxy (a CDN or relay host) is itself the rightmost public entry, so every visitor shares the hop's address limit: have the local proxy take the client address from the hop and pass it on (nginx `set_real_ip_from <hop ranges>; real_ip_header X-Forwarded-For; real_ip_recursive on;`). Every visitor shares one address limit when the proxy doesn't append, when a tunnel isn't trusted, or with a public hop in front; browsers that signed in with the password since the update are not affected until their own counter is at its limit. On a directly published port there is no proxy to vouch for the address, so only the per-account limit applies. Sign-in requests must be JSON (`Content-Type: application/json`). Details: [auth.md](../backend/services/auth.md) Sign-in attempt limits
+9. **Response compression (Next 16.4.6):** to clients that accept gzip, API JSON, the bulk-import scan's event stream and the sign-in callback pages go out with `Content-Encoding: gzip` and `Vary: Accept-Encoding`; downloads and cover images are not compressed. A proxy that compresses (nginx `gzip`, Traefik `compress`, Caddy `encode`) leaves an already compressed response alone. A proxy that rewrites response bodies (nginx `sub_filter`) needs `proxy_set_header Accept-Encoding "";`. Off switch: `compress: false` in `next.config.ts`
 
 ## Fixed Issues ✅
 
@@ -811,6 +842,17 @@ docker volume rm readmeabook-pgdata readmeabook-redis readmeabook-cache
 - Behaviour change: OpenSSL security level 2, see [TLS errors after upgrading to Node 24](#tls-errors-after-upgrading-to-node-24)
 - Expected log line: one `[DEP0169] DeprecationWarning: url.parse()` per process. Harmless: it comes from dependencies bundled into the server build (openid-client, follow-redirects), so Node treats them as app code; not suppressed on purpose
 - Guards added: system user IDs, Node/OpenSSL version line, `isBuiltin` for builtins
+
+**22. PostgreSQL killed on every container stop (crash recovery on each start)**
+- Symptom: every stop, restart or update; next start logs `database system was not properly shut down; automatic recovery in progress`
+- Cause: supervisord stopped PostgreSQL with SIGTERM (smart shutdown), which waits for clients; node (orphaned by `app-start.sh`) kept its connections, so supervisord SIGKILLed PostgreSQL at its 10 s default
+- Fix (idea + first version: PR #512, drwho725): `[program:postgresql]` `stopsignal=INT` (fast shutdown) + `stopwaitsecs=60`; `stop_grace_period: 90s` in both compose files, the README and the examples above. See [Shutdown Sequence](#shutdown-sequence)
+- Test: `tests/docker/supervisord-config.test.ts` (signal, wait, `exec` in `postgres-start.sh`, grace period > summed `stopwaitsecs`)
+
+**23. Node orphaned on every container stop; running job cut at once (#540)**
+- Symptom: supervisord's SIGTERM reached only `app-start.sh`; node kept running until the group was killed, and Next's own handler (when it did get a signal) exited as soon as HTTP drained, before the job queue closed. Prisma never disconnected
+- Fix: wrapper trap + forward + re-wait; node shutdown coordinator with a fixed 5 s budget (see [Shutdown Sequence](#shutdown-sequence)); wrapper watchdog SIGKILLs node at 6 s by wall clock; `stopwaitsecs=8` + `killasgroup=true`; leftover group members ended after node exits. Job cut twice (stall limit) → request reset, see [jobs.md](../backend/services/jobs.md#shutdown-and-cut-jobs)
+- Test: `tests/lib/startup/shutdown-coordinator.test.ts`, `tests/docker/supervisord-config.test.ts` (`killasgroup`, no `stopasgroup`, deadline + 3 s ≤ `stopwaitsecs` ≤ 8, drain + 3 steps < deadline < watchdog < `stopwaitsecs`, trap before node starts, every `wait` safe under `set -e`, silent `/proc` read), e2e `regressions/540-stop.spec.ts`
 
 ## Related
 

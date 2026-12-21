@@ -255,6 +255,41 @@ describe('processOrganizeFiles', () => {
     expect(getFileOrganizerMock).toHaveBeenCalledWith('/data/media/audio/audiobooks');
   });
 
+  it('saves the merge progress and has it back at 100 before the downloaded write (#216)', async () => {
+    prismaMock.audiobook.findUnique.mockResolvedValue({ id: 'a1', title: 'Book', author: 'Author', narrator: null, coverArtUrl: null, audibleAsin: null });
+    prismaMock.audiobook.update.mockResolvedValue({});
+    prismaMock.request.update.mockResolvedValue({});
+    configMock.getBackendMode.mockResolvedValue('plex');
+    configMock.get.mockResolvedValue(null);
+    // The merge's first write is slow: the 100 queues behind it and settle waits for both
+    let releaseFirst!: () => void;
+    prismaMock.request.updateMany.mockImplementation(async (args: { where: { status?: unknown }; data: { progress?: number } }) => {
+      if (args.where.status === 'processing' && args.data.progress === 0) {
+        await new Promise<void>((resolve) => { releaseFirst = resolve; });
+      }
+      return { count: 1 };
+    });
+    organizerMock.organize.mockImplementation(async (...args: unknown[]) => {
+      const { onMergeProgress } = args[6] as { onMergeProgress: (p: number) => void };
+      onMergeProgress(0);
+      onMergeProgress(42); // inside the 10 s interval: held back, then dropped by the close
+      setTimeout(() => releaseFirst(), 20);
+      return { success: true, targetPath: '/media/Author/Book', filesMovedCount: 1, errors: [], audioFiles: ['/media/Author/Book/Book.m4b'] };
+    });
+
+    const { processOrganizeFiles } = await import('@/lib/processors/organize-files.processor');
+    const result = await processOrganizeFiles({ requestId: 'req-1', audiobookId: 'a1', downloadPath: '/downloads/book', jobId: 'job-1' });
+
+    expect(result.success).toBe(true);
+    const progressWrites = prismaMock.request.updateMany.mock.calls
+      .map((call: unknown[], i: number) => ({ args: call[0] as { where: Record<string, unknown>; data: { progress?: number } }, order: prismaMock.request.updateMany.mock.invocationCallOrder[i] }))
+      .filter(({ args }) => args.where.status === 'processing' && args.where.deletedAt === null);
+    expect(progressWrites.map(({ args }) => args.data.progress)).toEqual([0, 100]);
+    const downloaded = prismaMock.request.update.mock.calls.findIndex((call: unknown[]) => (call[0] as { data: { status?: string } }).data.status === 'downloaded');
+    expect(downloaded).toBeGreaterThanOrEqual(0);
+    expect(progressWrites[1].order).toBeLessThan(prismaMock.request.update.mock.invocationCallOrder[downloaded]);
+  });
+
   it('skips filesystem scan when disabled', async () => {
     prismaMock.request.update.mockResolvedValue({});
     prismaMock.audiobook.findUnique.mockResolvedValue({
@@ -1103,7 +1138,11 @@ describe('processOrganizeFiles', () => {
   });
 
   describe('request cancelled after the import was queued', () => {
-    it.each(['audiobook', 'ebook'])('does not import a cancelled or deleted %s request', async (type) => {
+    // The audiobook claim also refuses a delivered request (#629); the ebook claim refuses cancelled only
+    it.each([
+      ['audiobook', { notIn: ['cancelled', 'available', 'downloaded'] }],
+      ['ebook', { not: 'cancelled' }],
+    ])('does not import a cancelled or deleted %s request', async (type, claimStatus) => {
       prismaMock.request.findUnique.mockResolvedValue({ id: 'req-c', type, userId: 'u1', user: { plexUsername: 'testuser' } });
       // The 'processing' claim matches no row: cancelled (or deleted) while the job waited
       prismaMock.request.updateMany.mockResolvedValue({ count: 0 });
@@ -1124,13 +1163,76 @@ describe('processOrganizeFiles', () => {
       expect(result).toMatchObject({ success: true, requestId: 'req-c' });
       expect(result.message).toContain('not imported');
       expect(prismaMock.request.updateMany).toHaveBeenCalledWith(expect.objectContaining({
-        where: { id: 'req-c', deletedAt: null, status: { not: 'cancelled' } },
+        where: { id: 'req-c', deletedAt: null, status: claimStatus },
         data: expect.objectContaining({ status: 'processing' }),
       }));
       expect(prismaMock.request.update).not.toHaveBeenCalled();
       expect(prismaMock.audiobook.findUnique).not.toHaveBeenCalled();
       expect(organizerMock.organize).not.toHaveBeenCalled();
       expect(jobQueueMock.addNotificationJob).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('a second import for a request already imported (#629)', () => {
+    const job = { requestId: 'req-d', audiobookId: 'a1', downloadPath: '/downloads/book', jobId: 'job-d' };
+
+    it.each([
+      ['audiobook', 'downloaded'],
+      ['audiobook', 'available'],
+    ])('does not import an %s request already %s', async (type, status) => {
+      prismaMock.request.findUnique
+        .mockResolvedValueOnce({ id: 'req-d', type, userId: 'u1', user: { plexUsername: 'testuser' } })
+        .mockResolvedValueOnce({ status, deletedAt: null });
+      // The claim matches no row: the request is already delivered
+      prismaMock.request.updateMany.mockResolvedValue({ count: 0 });
+
+      const { processOrganizeFiles } = await import('@/lib/processors/organize-files.processor');
+      // .catch: on main the import runs on and fails on the unmocked book; the assertions below are the proof
+      const result = await processOrganizeFiles(job).catch((error: unknown) => error);
+
+      expect(prismaMock.request.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+        where: { id: 'req-d', deletedAt: null, status: { notIn: ['cancelled', 'available', 'downloaded'] } },
+        data: expect.objectContaining({ status: 'processing' }),
+      }));
+      expect(result).toEqual({ success: true, message: 'Request already imported, not imported again', requestId: 'req-d' });
+      expect(prismaMock.audiobook.findUnique).not.toHaveBeenCalled();
+      expect(organizerMock.organize).not.toHaveBeenCalled();
+      expect(jobQueueMock.addNotificationJob).not.toHaveBeenCalled();
+    });
+
+    it('a status read that fails after the claim is refused logs a warning and imports nothing; the request is not marked failed and nobody is notified', async () => {
+      const { RMABLogger } = await import('@/lib/utils/logger');
+      const warn = vi.spyOn(RMABLogger.prototype, 'warn');
+      prismaMock.request.findUnique
+        .mockResolvedValueOnce({ id: 'req-d', type: 'audiobook', userId: 'u1', user: { plexUsername: 'testuser' } })
+        .mockRejectedValueOnce(new Error('connection pool timeout'));
+      prismaMock.request.updateMany.mockResolvedValue({ count: 0 });
+
+      const { processOrganizeFiles } = await import('@/lib/processors/organize-files.processor');
+      // .catch: before the fix the read's error reached the import's catch, which failed the request and rethrew
+      const result = await processOrganizeFiles(job).catch((error: unknown) => error);
+
+      expect(result).toEqual({ success: true, message: 'Request cancelled or deleted, not imported', requestId: 'req-d' });
+      expect(warn).toHaveBeenCalledWith('Request req-d was not claimed and its status could not be read (connection pool timeout), not importing');
+      expect(prismaMock.request.update).not.toHaveBeenCalled();
+      expect(prismaMock.request.updateMany).toHaveBeenCalledTimes(1); // the claim only
+      expect(organizerMock.organize).not.toHaveBeenCalled();
+      expect(jobQueueMock.addNotificationJob).not.toHaveBeenCalled();
+      warn.mockRestore();
+    });
+
+    it('still imports an ebook request at downloaded (its claim refuses cancelled only)', async () => {
+      prismaMock.request.findUnique.mockResolvedValue({ id: 'req-d', type: 'ebook', userId: 'u1', user: { plexUsername: 'testuser' } });
+      prismaMock.request.updateMany.mockResolvedValue({ count: 1 });
+
+      const { processOrganizeFiles } = await import('@/lib/processors/organize-files.processor');
+      // .catch: the import goes on past the claim and fails later on the unmocked book
+      await processOrganizeFiles(job).catch((error: unknown) => error);
+
+      expect(prismaMock.request.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+        where: { id: 'req-d', deletedAt: null, status: { not: 'cancelled' } },
+      }));
+      expect(prismaMock.audiobook.findUnique).toHaveBeenCalledWith({ where: { id: 'a1' } });
     });
   });
 });

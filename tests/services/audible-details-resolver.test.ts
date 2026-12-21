@@ -57,6 +57,18 @@ describe('resolveAudiobookDetails', () => {
     expect(services.get('global')!.getAudiobookDetails).not.toHaveBeenCalled();
   });
 
+  it('hands lookup options to every store it asks', async () => {
+    services.get('uk')!.getAudiobookDetails.mockResolvedValue({ asin: 'A', title: 'UK edition' });
+    const { resolveAudiobookDetails } = await import('@/lib/services/audible-details-resolver');
+
+    const result = await resolveAudiobookDetails('A', 'us', { fillSeries: false });
+
+    expect(result?.region).toBe('uk');
+    for (const store of ['us', 'global', 'uk']) {
+      expect(services.get(store)!.getAudiobookDetails).toHaveBeenCalledWith('A', { fillSeries: false });
+    }
+  });
+
   it('falls back to the global service when no preferred region is given', async () => {
     services.get('global')!.getAudiobookDetails.mockResolvedValue({ asin: 'A', title: 'Global' });
     const { resolveAudiobookDetails } = await import('@/lib/services/audible-details-resolver');

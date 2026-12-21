@@ -8,6 +8,7 @@
 import React from 'react';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { textNodesEqualTo } from '../../helpers/stray-text';
 
 const useAuthMock = vi.hoisted(() => vi.fn());
 const useAudiobookDetailsMock = vi.hoisted(() => vi.fn());
@@ -265,7 +266,7 @@ describe('AudiobookDetailsModal', () => {
 
     expect(createRequestMock).toHaveBeenCalledWith(
       expect.objectContaining({ asin: 'ASIN123' }),
-      { shelfLibraryId: 'en-lib' }
+      { explicit: false, shelfLibraryId: 'en-lib' }
     );
   });
 
@@ -319,7 +320,7 @@ describe('AudiobookDetailsModal', () => {
 
     expect(createRequestMock).toHaveBeenCalledWith(
       expect.objectContaining({ asin: 'ASIN123' }),
-      { shelfLibraryId: 'kids-lib', forceShelfOverride: true }
+      { explicit: false, shelfLibraryId: 'kids-lib', forceShelfOverride: true }
     );
   });
 
@@ -372,6 +373,64 @@ describe('AudiobookDetailsModal', () => {
     // Status badge and button both show "In Your Library"
     expect(screen.getAllByText('In Your Library').length).toBeGreaterThan(0);
     expect(screen.queryByTitle('Interactive Search')).toBeNull();
+  });
+
+  describe('a downloaded request reads "Downloaded" (#298)', () => {
+    const spinners = () => document.body.querySelectorAll('.animate-spin').length;
+
+    it('from search/home/author views (isAvailable false): Downloaded, no Processing, no spinner', async () => {
+      const { AudiobookDetailsModal } = await import('@/components/audiobooks/AudiobookDetailsModal');
+
+      render(
+        <AudiobookDetailsModal asin="ASIN123" isOpen={true} onClose={vi.fn()} requestStatus="downloaded" isAvailable={false} />
+      );
+
+      await act(async () => {});
+      expect(screen.getAllByText('Downloaded').length).toBeGreaterThan(0);
+      expect(screen.queryByText('Processing')).toBeNull();
+      expect(spinners()).toBe(0);
+      expect(screen.queryByRole('button', { name: 'Request Audiobook' })).toBeNull();
+      // Interactive Search stays as it was for this view
+      expect(screen.getByTitle('Interactive Search')).toBeInTheDocument();
+    });
+
+    it('from a request card (isAvailable true): Downloaded, not In Your Library', async () => {
+      const { AudiobookDetailsModal } = await import('@/components/audiobooks/AudiobookDetailsModal');
+
+      render(
+        <AudiobookDetailsModal asin="ASIN123" isOpen={true} onClose={vi.fn()} requestStatus="downloaded" isAvailable={true} />
+      );
+
+      await act(async () => {});
+      expect(screen.getAllByText('Downloaded').length).toBeGreaterThan(0);
+      expect(screen.queryByText('In Your Library')).toBeNull();
+      // Interactive Search stays hidden for this view, as before
+      expect(screen.queryByTitle('Interactive Search')).toBeNull();
+    });
+
+    it('an available request still reads In Your Library', async () => {
+      const { AudiobookDetailsModal } = await import('@/components/audiobooks/AudiobookDetailsModal');
+
+      render(
+        <AudiobookDetailsModal asin="ASIN123" isOpen={true} onClose={vi.fn()} requestStatus="available" isAvailable={true} />
+      );
+
+      await act(async () => {});
+      expect(screen.getAllByText('In Your Library').length).toBeGreaterThan(0);
+      expect(screen.queryByText('Downloaded')).toBeNull();
+    });
+
+    it('a downloading request still shows Processing with a spinner', async () => {
+      const { AudiobookDetailsModal } = await import('@/components/audiobooks/AudiobookDetailsModal');
+
+      render(
+        <AudiobookDetailsModal asin="ASIN123" isOpen={true} onClose={vi.fn()} requestStatus="downloading" isAvailable={false} />
+      );
+
+      await act(async () => {});
+      expect(screen.getAllByText('Processing').length).toBeGreaterThan(0);
+      expect(spinners()).toBeGreaterThan(0);
+    });
   });
 
   it('shows pending approval status with requester name', async () => {
@@ -427,8 +486,38 @@ describe('AudiobookDetailsModal', () => {
     );
 
     await act(async () => {});
-    // Rating badge is not shown when rating is 0
+    // Rating badge is not shown when rating is 0, and no bare "0" leaks out of the guard
     expect(screen.queryByText('0.0')).toBeNull();
+    expect(textNodesEqualTo(document.body, '0')).toHaveLength(0);
+  });
+
+  it('shows the rating badge for a positive rating', async () => {
+    useAudiobookDetailsMock.mockReturnValue({
+      audiobook: { ...audiobookDetails, rating: 4.5 },
+      isLoading: false,
+      error: null,
+    });
+    const { AudiobookDetailsModal } = await import('@/components/audiobooks/AudiobookDetailsModal');
+
+    render(<AudiobookDetailsModal asin="ASIN123" isOpen={true} onClose={vi.fn()} />);
+
+    await act(async () => {});
+    expect(screen.getByText('4.5')).toBeInTheDocument();
+  });
+
+  it('renders no duration and no stray "0" when durationMinutes is 0', async () => {
+    useAudiobookDetailsMock.mockReturnValue({
+      audiobook: { ...audiobookDetails, durationMinutes: 0 },
+      isLoading: false,
+      error: null,
+    });
+    const { AudiobookDetailsModal } = await import('@/components/audiobooks/AudiobookDetailsModal');
+
+    render(<AudiobookDetailsModal asin="ASIN123" isOpen={true} onClose={vi.fn()} />);
+
+    await act(async () => {});
+    expect(screen.queryByText(/\d+h \d+m/)).toBeNull();
+    expect(textNodesEqualTo(document.body, '0')).toHaveLength(0);
   });
 
   it('opens interactive search when requested', async () => {
@@ -648,5 +737,18 @@ describe('AudiobookDetailsModal', () => {
         expect(screen.getByText(toast)).toBeInTheDocument();
       });
     });
+  });
+
+  it.each([
+    ['Book 1', 'Glass Harbor, Book 1'],
+    ['1.5', 'Glass Harbor, Book 1.5'],
+  ])('prints the series part %j once ("Book N" only for a bare number)', async (seriesPart, line) => {
+    useAudiobookDetailsMock.mockReturnValue({ audiobook: { ...audiobookDetails, series: 'Glass Harbor', seriesPart }, isLoading: false, error: null });
+    const { AudiobookDetailsModal } = await import('@/components/audiobooks/AudiobookDetailsModal');
+    render(<AudiobookDetailsModal asin="ASIN123" isOpen={true} onClose={vi.fn()} />);
+    await act(async () => {});
+
+    expect(screen.getByText(line)).toBeInTheDocument();
+    expect(screen.queryByText(/Book Book/)).toBeNull();
   });
 });

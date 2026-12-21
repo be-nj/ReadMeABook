@@ -6,10 +6,11 @@
  * torrents/categories :555, createCategory :566, editCategory :588, add (urls) :354, add (multipart) :523,
  * info :632/:675, pause :696, resume :723, delete :750, files :780, setCategory :821.
  * A duplicate add answers "Fails." like qBittorrent 4.6 (nothing new was added); seedTorrent() puts a
- * torrent in the client before RMAB sees it (a takeover, #423).
+ * torrent in the client before RMAB sees it (a takeover, #423). armQbitFault() makes the next
+ * `count` torrents/delete calls answer an HTTP error without deleting anything (#228).
  */
 
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { readParams, sendJson, sendText, notFound } from './http-util.js';
 import { startDownload, snapshot, pauseJob, resumeJob, removeJobFiles, materialize } from './sim.js';
 
@@ -73,10 +74,12 @@ export function torrentInfo(state, t, now = Date.now()) {
 }
 
 /** New torrent record, or null when the client already has this hash (a duplicate add). */
-function addTorrentRecord(state, { hash, release, name, category, tags, savePathParam, paused }) {
+function addTorrentRecord(state, { hash, release, name, category, tags, savePathParam, autoTMM, paused }) {
   if (state.torrents.has(hash)) return null;
   const cat = state.qbitCategories[category];
-  const savePath = (cat && cat.savePath) || savePathParam || state.config.downloadsDir;
+  // Like qBittorrent: autoTMM=false plus savepath wins over the category's path (#326 Manual mode)
+  const manual = autoTMM === 'false' && savePathParam;
+  const savePath = manual ? savePathParam : (cat && cat.savePath) || savePathParam || state.config.downloadsDir;
   const record = {
     hash,
     name,
@@ -111,6 +114,13 @@ export async function handleQbit(state, req, res, url, recordEntry) {
 
   if (!state.qbitSessions.has(cookieSid(req))) return sendText(res, 403, 'Forbidden');
 
+  const fault = state.qbitFaults.get(route);
+  if (fault && fault.remaining > 0) {
+    fault.remaining -= 1;
+    recordEntry.fault = fault.status;
+    return sendText(res, fault.status, 'Internal Server Error');
+  }
+
   switch (route) {
     case '/auth/logout':
       state.qbitSessions.delete(cookieSid(req));
@@ -127,12 +137,14 @@ export async function handleQbit(state, req, res, url, recordEntry) {
       return sendJson(res, 200, state.qbitCategories);
     case '/torrents/createCategory':
     case '/torrents/editCategory': {
+      recordEntry.body = { category: params.category || '', savePath: params.savePath || '' };
       if (!params.category) return sendText(res, 400, 'Bad Request');
       if (route === '/torrents/createCategory' && state.qbitCategories[params.category]) return sendText(res, 409, 'Conflict');
       state.qbitCategories[params.category] = { name: params.category, savePath: params.savePath || '' };
       return sendText(res, 200, '');
     }
     case '/torrents/add':
+      recordEntry.body = { category: params.category || '', autoTMM: params.autoTMM, savepath: params.savepath };
       return addTorrents(state, res, params, files, recordEntry);
     case '/torrents/info': {
       const wanted = hashesParam(params.hashes);
@@ -210,6 +222,21 @@ export function seedTorrent(state, { release: releaseId, addedAgoSec = 172800, c
   return { hash: record.hash, name: record.name, savePath: record.savePath, contentPath: record.job.contentPath, addedOn: record.addedOn, completionOn: record.completionOn };
 }
 
+/** Only torrents/delete can be faulted: a failing torrents/info would make RMAB treat the torrent as gone. */
+const FAULTABLE = new Set(['/torrents/delete']);
+
+export function armQbitFault(state, { path = 'torrents/delete', status = 500, count = 1 }) {
+  const parts = String(path).split('/').filter(Boolean);
+  if (parts[0] === 'api' && parts[1] === 'v2') parts.splice(0, 2);
+  const route = `/${parts.join('/')}`;
+  if (!FAULTABLE.has(route)) throw new Error(`qbit-fault supports only ${[...FAULTABLE].join(', ')}`);
+  const code = Number(status);
+  if (!Number.isInteger(code) || code < 400 || code > 599) throw new Error('qbit-fault status must be 400-599');
+  const remaining = Math.max(0, Math.floor(Number(count)));
+  state.qbitFaults.set(route, { status: code, remaining });
+  return { path: route, status: code, remaining };
+}
+
 function selectTorrents(state, hashes) {
   if (hashes === 'all') return [...state.torrents.values()];
   return hashesParam(hashes)
@@ -220,7 +247,7 @@ function selectTorrents(state, hashes) {
 function addTorrents(state, res, params, files, recordEntry) {
   const added = [];
   const duplicates = [];
-  const common = { category: params.category, tags: params.tags, savePathParam: params.savepath, paused: params.paused === 'true' || params.stopped === 'true' };
+  const common = { category: params.category, tags: params.tags, savePathParam: params.savepath, autoTMM: params.autoTMM, paused: params.paused === 'true' || params.stopped === 'true' };
   for (const line of String(params.urls || '').split(/\r?\n/).filter(Boolean)) {
     const hash = /xt=urn:btih:([0-9a-fA-F]{40})/.exec(line)?.[1]?.toLowerCase();
     if (!hash) return sendText(res, 200, 'Fails.');
@@ -230,7 +257,10 @@ function addTorrents(state, res, params, files, recordEntry) {
     if (record) added.push(record);
     else duplicates.push(hash);
   }
-  for (const file of files.filter((f) => f.name === 'torrents')) {
+  const uploads = files.filter((f) => f.name === 'torrents');
+  // Each uploaded file as received (#290: the bytes reach the client unchanged, under a fixed name)
+  if (uploads.length) recordEntry.files = uploads.map((f) => ({ filename: f.filename, bytes: f.data.length, sha256: createHash('sha256').update(f.data).digest('hex') }));
+  for (const file of uploads) {
     const release = [...state.releases.values()].find((r) => r.torrentFile && r.torrentFile.equals(file.data));
     if (!release) return sendText(res, 200, 'Fails.');
     const record = addTorrentRecord(state, { hash: release.infoHash, release, name: release.name, ...common });

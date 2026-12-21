@@ -9,8 +9,14 @@ import { prisma } from '../db';
 import { TorrentResult } from '../utils/ranking-algorithm';
 import { DownloadClientType } from '../interfaces/download-client.interface';
 import { RMABLogger } from '../utils/logger';
-import { oncePerProcess, peekProcessSingleton, processSingleton } from '../utils/process-singleton';
+import { processSingleton } from '../utils/process-singleton';
+import { isProcessStopping } from '../utils/process-stopping';
 import { markRequestFailedUnlessStopped } from '../utils/request-stop-guard';
+import { markJobQueued } from '../utils/job-queued-error';
+import { createQueueShutdownTarget, JOB_QUEUE_SINGLETON_KEY, JobActivityTracker, QueueShutdownTarget } from './job-activity-tracker';
+import { handleStallLimitFailure } from './job-stall-failure';
+import { jobRowWhere, JobRowRef, OrderedJobRowWrites } from './job-row-writes';
+import { addImportJob, createOrganizeQueue, DEFAULT_IMPORT_PRIORITY, findQueuedImport, isOrganizeBullJobId, JOB_DEFAULT_OPTIONS, MAIN_QUEUE_NAME, OrganizeFilesPayload, startOrganizeProcessors } from './organize-queue';
 import type { NotificationEvent } from '@/lib/constants/notification-events';
 
 const logger = RMABLogger.create('JobQueue');
@@ -31,6 +37,7 @@ export type JobType =
   | 'monitor_rss_feeds'
   | 'sync_reading_shelves'
   | 'check_watched_lists'
+  | 'backfill_requester_tags'
   | 'send_notification'
   // Ebook-specific job types
   | 'search_ebook'
@@ -50,6 +57,12 @@ export interface SearchIndexersPayload extends JobPayload {
     author: string;
     asin?: string; // Optional ASIN for runtime-based size scoring
   };
+  clientFailures?: number; // Release failures so far in an automatic chain (#332)
+}
+
+/** Carried search → download → monitor by automatic grabs; absent on a download/monitor job = hand-picked (#332) */
+export interface ClientFailureChain {
+  clientFailures?: number;
 }
 
 export interface DownloadTorrentPayload extends JobPayload {
@@ -62,6 +75,25 @@ export interface DownloadTorrentPayload extends JobPayload {
   torrent: TorrentResult;
   /** Ranked candidates after `torrent`, used when an upstream grab is rate-limited/unavailable. */
   alternateTorrents?: TorrentResult[];
+  clientFailures?: number; // Set only by automatic search (#332)
+  /**
+   * An admin-uploaded .torrent (base64), added in place of `torrent.downloadUrl` (Add Torrent).
+   * Lives in the queue's job data only: the `jobs` row holds a StoredTorrentFile in its place.
+   */
+  torrentFile?: string;
+}
+
+/** What the `jobs` row keeps of an uploaded .torrent: never the bytes */
+export interface StoredTorrentFile {
+  omitted: true;
+  bytes: number;
+  infoHash: string;
+}
+
+/** An uploaded .torrent for addDownloadJob: the bytes, plus what its `jobs` row may keep */
+export interface UploadedTorrentFile {
+  data: Buffer;
+  infoHash: string;
 }
 
 export interface MonitorDownloadPayload extends JobPayload {
@@ -73,17 +105,10 @@ export interface MonitorDownloadPayload extends JobPayload {
   stallCount?: number;    // Consecutive polls with no progress change (drives backoff)
   pathWaitCount?: number; // Consecutive polls waiting for content_path to relocate to save_path
   connectionFailureCount?: number; // Consecutive polls where the download client was unreachable
+  clientFailures?: number; // Set only for automatic grabs (#332)
 }
 
-export interface OrganizeFilesPayload extends JobPayload {
-  requestId: string;
-  audiobookId: string;
-  downloadPath: string;
-  targetPath?: string; // Optional - not used by processor (reads from database config)
-  cleanupSource?: boolean; // If true, delete source files after successful import
-  selectedFiles?: string[]; // If set, only import these specific files from downloadPath
-  downloadHistoryId?: string; // Set only for downloads RMAB completed; gates download cleanup (absent for manual/bulk import)
-}
+export type { OrganizeFilesPayload } from './organize-queue';
 
 export interface ScanPlexPayload extends JobPayload {
   libraryId?: string;
@@ -198,9 +223,15 @@ export interface QueueStats {
 
 export class JobQueueService {
   private queue: Queue.Queue;
+  /** audiobook-organize: imports only, ORGANIZE_CONCURRENCY at a time (#629) */
+  private organizeQueue: Queue.Queue;
   private redis: Redis;
   /** Schedule ids already warned about a missing scheduled_jobs row (one warning per id) */
   private missingScheduleWarned = new Set<string>();
+  /** Jobs running in this process and pending jobs-table writes (read at shutdown) */
+  private readonly activity = new JobActivityTracker();
+  /** Lifecycle writes per Bull job, applied in event order (#669) */
+  private readonly rowWrites = new OrderedJobRowWrites();
 
   constructor() {
     const redisUrl = process.env.REDIS_URL || 'redis://localhost:6379';
@@ -218,44 +249,33 @@ export class JobQueueService {
     // Increase max listeners to accommodate all job processors (12 total)
     this.redis.setMaxListeners(20);
 
-    // Create Bull queue
-    this.queue = new Queue('audiobook-jobs', redisUrl, {
-      defaultJobOptions: {
-        attempts: 3,
-        backoff: {
-          type: 'exponential',
-          delay: 2000,
-        },
-        removeOnComplete: 100,
-        removeOnFail: 200,
-      },
-    });
+    // Create Bull queues: every job type but imports, and imports
+    this.queue = new Queue(MAIN_QUEUE_NAME, redisUrl, { defaultJobOptions: JOB_DEFAULT_OPTIONS });
 
     // Increase max listeners to accommodate all job processors (12 total)
     this.queue.setMaxListeners(20);
+    this.organizeQueue = createOrganizeQueue(redisUrl);
 
-    this.setupEventHandlers();
-    this.startProcessors();
+    for (const queue of [this.queue, this.organizeQueue]) this.setupEventHandlers(queue);
+    // A queue created while the app is stopping must not start a job it would cut
+    if (isProcessStopping()) logger.warn('App is stopping; job processors not started');
+    else this.startProcessors();
   }
 
   /**
    * Setup event handlers for job lifecycle
    */
-  private setupEventHandlers(): void {
-    this.queue.on('completed', async (job: BullJob, result: any) => {
+  private setupEventHandlers(queue: Queue.Queue): void {
+    queue.on('completed', async (job: BullJob, result: any) => {
       logger.info(`Job ${job.id} completed`, { result });
-      await this.updateJobInDatabase(job.id as string, 'completed', result);
+      await this.activity.trackWrite(this.updateJobInDatabase(job, 'completed', result));
     });
 
-    this.queue.on('failed', async (job: BullJob, error: Error) => {
+    queue.on('failed', async (job: BullJob | null, error: Error) => {
+      if (!job) return; // stall-limit failure for a job already removed from Redis
       logger.error(`Job ${job.id} failed`, { error: error.message });
-      await this.updateJobInDatabase(
-        job.id as string,
-        'failed',
-        null,
-        error.message,
-        error.stack
-      );
+      await this.activity.trackWrite(this.updateJobInDatabase(job, 'failed', null, error.message, error.stack));
+      await this.activity.trackWrite(handleStallLimitFailure(job, error, this.activity));
 
       // Handle permanent failures for specific job types after all retries exhausted
       if (job.name === 'monitor_download' && job.data) {
@@ -310,17 +330,19 @@ export class JobQueueService {
       }
     });
 
-    this.queue.on('stalled', async (job: BullJob) => {
+    queue.on('stalled', async (job: BullJob) => {
       logger.warn(`Job ${job.id} stalled`);
-      await this.updateJobInDatabase(job.id as string, 'stuck');
+      await this.activity.trackWrite(this.updateJobInDatabase(job, 'stuck'));
     });
 
-    this.queue.on('active', async (job: BullJob) => {
-      await this.updateJobInDatabase(job.id as string, 'active');
+    // Local event: `running` is the handler's promise
+    queue.on('active', async (job: BullJob, running?: Promise<unknown>) => {
+      this.activity.trackActive(job, running);
+      await this.activity.trackWrite(this.updateJobInDatabase(job, 'active'));
     });
 
-    this.queue.on('error', (error: Error) => {
-      logger.error('Queue error', { error: error.message });
+    queue.on('error', (error: Error) => {
+      logger.error(`Queue error on ${queue.name}`, { error: error.message });
     });
   }
 
@@ -331,13 +353,13 @@ export class JobQueueService {
     // Search indexers processor
     this.queue.process('search_indexers', 2, async (job: BullJob<SearchIndexersPayload>) => {
       const { processSearchIndexers } = await import('../processors/search-indexers.processor');
-      return await processSearchIndexers(job.data);
+      return await processSearchIndexers(job.data, { attemptsMade: job.attemptsMade, attempts: job.opts?.attempts });
     });
 
     // Download torrent processor
     this.queue.process('download_torrent', 2, async (job: BullJob<DownloadTorrentPayload>) => {
       const { processDownloadTorrent } = await import('../processors/download-torrent.processor');
-      return await processDownloadTorrent(job.data, { attemptsMade: job.attemptsMade });
+      return await processDownloadTorrent(job.data, { attemptsMade: job.attemptsMade, attempts: job.opts?.attempts });
     });
 
     // Monitor download processor
@@ -346,11 +368,8 @@ export class JobQueueService {
       return await processMonitorDownload(job.data);
     });
 
-    // Organize files processor
-    this.queue.process('organize_files', 2, async (job: BullJob<OrganizeFilesPayload>) => {
-      const { processOrganizeFiles } = await import('../processors/organize-files.processor');
-      return await processOrganizeFiles(job.data);
-    });
+    // Imports on their own queue; organize_files left on this one is forwarded there
+    startOrganizeProcessors(this.queue, this.organizeQueue);
 
     // Scan Plex processor
     this.queue.process('scan_plex', 1, async (job: BullJob<ScanPlexPayload>) => {
@@ -412,6 +431,12 @@ export class JobQueueService {
       const { processSyncShelves } = await import('../processors/sync-shelves.processor');
       const payloadWithJobId = await this.ensureJobRecord(job, 'sync_reading_shelves');
       return await processSyncShelves(payloadWithJobId);
+    });
+
+    this.queue.process('backfill_requester_tags', 1, async (job: BullJob<JobPayload>) => {
+      const { processBackfillRequesterTags } = await import('../processors/backfill-requester-tags.processor');
+      const payloadWithJobId = await this.ensureJobRecord(job, 'backfill_requester_tags');
+      return await processBackfillRequesterTags(payloadWithJobId);
     });
 
     this.queue.process('check_watched_lists', 1, async (job: BullJob<CheckWatchedListsPayload>) => {
@@ -514,11 +539,13 @@ export class JobQueueService {
     }
   }
 
-  /**
-   * Update job status in database
-   */
-  private async updateJobInDatabase(
-    bullJobId: string,
+  /** Write a lifecycle status to the job's rows (jobRowWhere), after this job's earlier writes */
+  private updateJobInDatabase(job: JobRowRef, status: string, result?: unknown, errorMessage?: string, stackTrace?: string): Promise<void> {
+    return this.rowWrites.run(String(job.id), () => this.writeJobRow(job, status, result, errorMessage, stackTrace));
+  }
+
+  private async writeJobRow(
+    job: JobRowRef,
     status: string,
     result?: any,
     errorMessage?: string,
@@ -551,7 +578,7 @@ export class JobQueueService {
       }
 
       await prisma.job.updateMany({
-        where: { bullJobId },
+        where: jobRowWhere(job, status),
         data: updateData,
       });
     } catch (error) {
@@ -560,12 +587,14 @@ export class JobQueueService {
   }
 
   /**
-   * Add a job to the queue
+   * Add a job to the queue. `dbPayload`: what the `jobs` row keeps when it must differ from the
+   * queue's job data (an uploaded .torrent stays out of the database).
    */
   private async addJob(
     type: JobType,
     payload: JobPayload,
-    options?: JobOptions
+    options?: JobOptions,
+    dbPayload: JobPayload = payload
   ): Promise<string> {
     // First create the database job record
     const dbJob = await prisma.job.create({
@@ -575,7 +604,7 @@ export class JobQueueService {
         type,
         status: 'pending',
         priority: options?.priority || 0,
-        payload,
+        payload: dbPayload,
         maxAttempts: options?.attempts || 3,
       },
     });
@@ -586,11 +615,16 @@ export class JobQueueService {
     // Create Bull job
     const bullJob = await this.queue.add(type, payloadWithJobId, options);
 
-    // Update database job with Bull job ID
-    await prisma.job.update({
-      where: { id: dbJob.id },
-      data: { bullJobId: bullJob.id as string },
-    });
+    // Update database job with Bull job ID (the job is queued now: a failure here is marked so)
+    try {
+      await prisma.job.update({
+        where: { id: dbJob.id },
+        data: { bullJobId: bullJob.id as string },
+      });
+    } catch (error) {
+      markJobQueued(error);
+      throw error;
+    }
 
     return dbJob.id;
   }
@@ -598,15 +632,22 @@ export class JobQueueService {
   /**
    * Add search indexers job
    */
-  async addSearchJob(requestId: string, audiobook: { id: string; title: string; author: string; asin?: string }): Promise<string> {
+  async addSearchJob(
+    requestId: string,
+    audiobook: { id: string; title: string; author: string; asin?: string },
+    chain?: ClientFailureChain & { jobId?: string; delay?: number } // jobId: fixed Bull id, a duplicate add is ignored (#332); delay: ms before it may start (#601)
+  ): Promise<string> {
     return await this.addJob(
       'search_indexers',
       {
         requestId,
         audiobook,
+        ...(chain?.clientFailures !== undefined && { clientFailures: chain.clientFailures }),
       } as SearchIndexersPayload,
       {
         priority: 10, // High priority for user-initiated requests
+        ...(chain?.jobId && { jobId: chain.jobId }),
+        ...(chain?.delay && { delay: chain.delay }),
       }
     );
   }
@@ -618,19 +659,27 @@ export class JobQueueService {
     requestId: string,
     audiobook: { id: string; title: string; author: string },
     torrent: TorrentResult,
-    alternateTorrents: TorrentResult[] = []
+    alternateTorrents: TorrentResult[] = [],
+    chain?: ClientFailureChain,
+    torrentFile?: UploadedTorrentFile // admin Add Torrent: queue data only, never the jobs row
   ): Promise<string> {
+    const payload = {
+      requestId,
+      audiobook,
+      torrent,
+      alternateTorrents,
+      ...(chain?.clientFailures !== undefined && { clientFailures: chain.clientFailures }),
+    } as DownloadTorrentPayload;
+    if (!torrentFile) {
+      return await this.addJob('download_torrent', payload, { priority: 9 }); // High priority - download selected torrent
+    }
+    const stored: StoredTorrentFile = { omitted: true, bytes: torrentFile.data.length, infoHash: torrentFile.infoHash };
+    // Bull drops the job (and the bytes with it) once it completes or fails for good; retries before that keep it
     return await this.addJob(
       'download_torrent',
-      {
-        requestId,
-        audiobook,
-        torrent,
-        alternateTorrents,
-      } as DownloadTorrentPayload,
-      {
-        priority: 9, // High priority - download selected torrent
-      }
+      { ...payload, torrentFile: torrentFile.data.toString('base64') },
+      { priority: 9, removeOnComplete: true, removeOnFail: true },
+      { ...payload, torrentFile: stored }
     );
   }
 
@@ -646,7 +695,8 @@ export class JobQueueService {
     lastProgress?: number,
     stallCount?: number,
     pathWaitCount?: number,
-    connectionFailureCount?: number
+    connectionFailureCount?: number,
+    chain?: ClientFailureChain
   ): Promise<string> {
     return await this.addJob(
       'monitor_download',
@@ -659,6 +709,7 @@ export class JobQueueService {
         stallCount,
         pathWaitCount,
         connectionFailureCount,
+        ...(chain?.clientFailures !== undefined && { clientFailures: chain.clientFailures }),
       } as MonitorDownloadPayload,
       {
         priority: 5, // Medium priority
@@ -678,10 +729,11 @@ export class JobQueueService {
     targetPath?: string,
     cleanupSource?: boolean,
     selectedFiles?: string[],
-    downloadHistoryId?: string
+    downloadHistoryId?: string,
+    opts?: { priority?: number }
   ): Promise<string> {
-    return await this.addJob(
-      'organize_files',
+    return await addImportJob(
+      this.organizeQueue,
       {
         requestId,
         audiobookId,
@@ -691,9 +743,7 @@ export class JobQueueService {
         selectedFiles,
         downloadHistoryId,
       } as OrganizeFilesPayload,
-      {
-        priority: 8,
-      }
+      { priority: opts?.priority ?? DEFAULT_IMPORT_PRIORITY }
     );
   }
 
@@ -845,6 +895,19 @@ export class JobQueueService {
   }
 
   /**
+   * Add the requester tag backfill (#232), at most one waiting or active; attempts 1 (no retry).
+   * Returns null when one is already queued.
+   */
+  async addBackfillRequesterTagsJob(): Promise<string | null> {
+    const pending = await this.queue.getJobs(['waiting', 'active', 'delayed']);
+    if (pending.some((job) => job?.name === 'backfill_requester_tags')) {
+      logger.info('Requester tag backfill already queued or running; not queuing another');
+      return null;
+    }
+    return await this.addJob('backfill_requester_tags', {}, { priority: 7, attempts: 1 });
+  }
+
+  /**
    * Add check watched lists job (watched series + watched authors)
    */
   async addCheckWatchedListsJob(scheduledJobId?: string): Promise<string> {
@@ -887,7 +950,8 @@ export class JobQueueService {
   async addSearchEbookJob(
     requestId: string,
     audiobook: { id: string; title: string; author: string; asin?: string },
-    preferredFormat?: string
+    preferredFormat?: string,
+    options?: { delay?: number } // delay: ms before it may start (#601)
   ): Promise<string> {
     return await this.addJob(
       'search_ebook',
@@ -898,6 +962,7 @@ export class JobQueueService {
       } as SearchEbookPayload,
       {
         priority: 10, // High priority for user-initiated requests
+        ...(options?.delay && { delay: options.delay }),
       }
     );
   }
@@ -974,6 +1039,24 @@ export class JobQueueService {
   }
 
   /**
+   * True while Bull keeps a job with this Bull id, in any state (until removeOnComplete/removeOnFail
+   * prunes it). Reads Bull itself, so it sees a job whose `jobs` row never got its bullJobId.
+   */
+  async hasBullJob(bullJobId: string): Promise<boolean> {
+    return (await this.queueFor(bullJobId).getJob(bullJobId)) !== null;
+  }
+
+  /** True while an import of this request is queued or running; throws when that cannot be read (#629) */
+  async hasQueuedImport(requestId: string): Promise<boolean> {
+    return (await findQueuedImport(requestId, this.queue, this.organizeQueue)) !== null;
+  }
+
+  /** The queue that holds a job with this Bull id */
+  private queueFor(bullJobId: string): Queue.Queue {
+    return isOrganizeBullJobId(bullJobId) ? this.organizeQueue : this.queue;
+  }
+
+  /**
    * Get queue statistics
    */
   async getQueueStats(): Promise<QueueStats> {
@@ -1025,7 +1108,7 @@ export class JobQueueService {
     }
 
     if (job.bullJobId) {
-      const bullJob = await this.queue.getJob(job.bullJobId);
+      const bullJob = await this.queueFor(job.bullJobId).getJob(job.bullJobId);
       if (bullJob) {
         await bullJob.retry();
       }
@@ -1055,7 +1138,7 @@ export class JobQueueService {
     }
 
     if (job.bullJobId) {
-      const bullJob = await this.queue.getJob(job.bullJobId);
+      const bullJob = await this.queueFor(job.bullJobId).getJob(job.bullJobId);
       if (bullJob) {
         await bullJob.remove();
       }
@@ -1067,26 +1150,25 @@ export class JobQueueService {
     });
   }
 
-  /**
-   * Pause the queue
-   */
+  /** Pause both queues */
   async pauseQueue(): Promise<void> {
-    await this.queue.pause();
+    await Promise.all([this.queue.pause(), this.organizeQueue.pause()]);
   }
 
-  /**
-   * Resume the queue
-   */
+  /** Resume both queues */
   async resumeQueue(): Promise<void> {
-    await this.queue.resume();
+    await Promise.all([this.queue.resume(), this.organizeQueue.resume()]);
   }
 
-  /**
-   * Close queue connection (for graceful shutdown)
-   */
+  /** Close both queue connections, then the service's own */
   async close(): Promise<void> {
-    await this.queue.close();
+    await Promise.all([this.queue.close(), this.organizeQueue.close()]);
     this.redis.disconnect();
+  }
+
+  /** Stop API for the shutdown coordinator (src/lib/startup/shutdown-coordinator.ts) */
+  shutdownTarget(): QueueShutdownTarget {
+    return createQueueShutdownTarget([this.queue, this.organizeQueue], this.redis, this.activity);
   }
 
   /**
@@ -1175,19 +1257,7 @@ export class JobQueueService {
 
 // Process-wide singleton: the constructor starts every processor, so it must
 // exist once per process even if this module is evaluated more than once.
-const JOB_QUEUE_SINGLETON = 'job-queue-service';
-
+// Stopped by the shutdown coordinator (src/lib/startup/shutdown-coordinator.ts).
 export function getJobQueueService(): JobQueueService {
-  return processSingleton(JOB_QUEUE_SINGLETON, () => new JobQueueService());
+  return processSingleton(JOB_QUEUE_SINGLETON_KEY, () => new JobQueueService());
 }
-
-// Graceful shutdown
-oncePerProcess('job-queue-sigterm', () => {
-  process.on('SIGTERM', async () => {
-    const jobQueueService = peekProcessSingleton<JobQueueService>(JOB_QUEUE_SINGLETON);
-    if (jobQueueService) {
-      logger.info('Closing job queue...');
-      await jobQueueService.close();
-    }
-  });
-});

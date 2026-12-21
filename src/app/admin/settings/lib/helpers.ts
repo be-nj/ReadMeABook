@@ -3,10 +3,14 @@
  * Documentation: documentation/settings-pages.md
  */
 
+import { mutate } from 'swr';
 import { fetchWithAuth } from '@/lib/utils/api';
-import type { Settings, SettingsTab, SavedIndexerConfig } from './types';
+import { PROVIDERS_KEY } from '@/lib/hooks/useExplicitMark';
+import type { Settings, SettingsTab, SavedIndexerConfig, ProwlarrSettings } from './types';
+import { parseServerType, type IndexerServerType } from '@/lib/utils/indexer-server-type';
 import type { IndexerFlagConfig } from '@/lib/utils/ranking-algorithm';
 import type { IndexerSavePlan } from './useConfiguredIndexers';
+import { parseFilePlacement, placementConflict } from '@/lib/utils/library-placement';
 
 /**
  * Converts JSON array string to comma-separated string for display
@@ -54,6 +58,68 @@ export interface SaveTabOptions {
   indexerPlan?: IndexerSavePlan;
 }
 
+/** The indexer server save's answer (PUT /api/admin/settings/prowlarr) */
+export interface IndexerServerSaved {
+  serverType: IndexerServerType;
+  indexersCleared: boolean;
+  /** False when the server did not answer the type probe: `message` says what to do */
+  serverTypeConfirmed: boolean;
+  message: string;
+}
+
+export interface SaveTabResult {
+  /** Indexers tab only */
+  indexerServer?: IndexerServerSaved;
+}
+
+/**
+ * PUT the indexer server URL and key. `redetect` (the last test found the other type) asks the
+ * server to probe the type again; the server decides. Throws the route's own error text.
+ */
+const saveIndexerServer = async (prowlarr: ProwlarrSettings): Promise<IndexerServerSaved> => {
+  const res = await fetchWithAuth('/api/admin/settings/prowlarr', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url: prowlarr.url, apiKey: prowlarr.apiKey, ...(prowlarr.redetect ? { redetect: true } : {}) }),
+  });
+  await throwUnlessOk(res, 'Failed to save Prowlarr settings');
+  let data: Record<string, unknown> = {};
+  try {
+    data = await res.json();
+  } catch {
+    // No JSON body: the saved type is unknown, keep the one shown
+  }
+  return {
+    serverType: data.serverType ? parseServerType(data.serverType) : (prowlarr.serverType ?? 'prowlarr'),
+    indexersCleared: data.indexersCleared === true,
+    serverTypeConfirmed: data.serverTypeConfirmed !== false,
+    message: typeof data.message === 'string' ? data.message : '',
+  };
+};
+
+/**
+ * Settings as saved after an indexer server save: the stored type, and `redetect` only while
+ * the server could not confirm the type (the next save asks again). `sentRedetect` false with
+ * `redetect` set: a test that ended while the save ran found the type other than the one shown
+ * then, so the re-check stays while that type is not the one now stored.
+ */
+export const withSavedServerType = (settings: Settings, saved: IndexerServerSaved, sentRedetect = settings.prowlarr.redetect === true): Settings => {
+  const { redetect, ...prowlarr } = settings.prowlarr;
+  const foundByLaterTest = (prowlarr.serverType ?? 'prowlarr') === 'newznab' ? 'prowlarr' : 'newznab';
+  const keepRedetect = redetect === true && (sentRedetect ? !saved.serverTypeConfirmed : foundByLaterTest !== saved.serverType);
+  return { ...settings, prowlarr: { ...prowlarr, serverType: saved.serverType, ...(keepRedetect ? { redetect: true } : {}) } };
+};
+
+/**
+ * What is stored after a save: `redetect` is never stored, so a kept one stays an unsaved change
+ * (Save stays enabled and the next save asks the server again)
+ */
+export const savedSnapshotOf = (settings: Settings): Settings => {
+  const snapshot: Settings = JSON.parse(JSON.stringify(settings));
+  delete snapshot.prowlarr.redetect;
+  return snapshot;
+};
+
 /**
  * Saves settings for a specific tab
  */
@@ -63,14 +129,15 @@ export const saveTabSettings = async (
   configuredIndexers: SavedIndexerConfig[],
   flagConfigs: IndexerFlagConfig[],
   options: SaveTabOptions = {}
-): Promise<void> => {
+): Promise<SaveTabResult> => {
+  const result: SaveTabResult = {};
   switch (activeTab) {
     case 'library':
-      // Save Audible region
+      // Save Audible region and language filter
       await fetchWithAuth('/api/admin/settings/audible', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ region: settings.audibleRegion }),
+        body: JSON.stringify({ region: settings.audibleRegion, languageFilter: settings.audibleLanguageFilter }),
       }).then(res => {
         if (!res.ok) throw new Error('Failed to save Audible region settings');
       });
@@ -92,6 +159,7 @@ export const saveTabSettings = async (
         }).then(res => {
           if (!res.ok) throw new Error('Failed to save Audiobookshelf settings');
         });
+        void mutate(PROVIDERS_KEY); // the pages' Explicit mark flag (#542)
       }
       break;
 
@@ -130,14 +198,8 @@ export const saveTabSettings = async (
       break;
 
     case 'prowlarr':
-      // Save Prowlarr URL and API key
-      await fetchWithAuth('/api/admin/settings/prowlarr', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(settings.prowlarr),
-      }).then(res => {
-        if (!res.ok) throw new Error('Failed to save Prowlarr settings');
-      });
+      // Save Prowlarr URL and API key (the server stores the type it detects)
+      result.indexerServer = await saveIndexerServer(settings.prowlarr);
 
       // Save indexer configuration and flag configs only when the plan says so: never from a list
       // that failed to load, and not at all when nothing changed
@@ -183,15 +245,29 @@ export const saveTabSettings = async (
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(settings.paths),
-      }).then(res => {
-        if (!res.ok) throw new Error('Failed to save paths settings');
+      }).then(async (res) => {
+        if (!res.ok) {
+          // The server's reason (e.g. a File placement conflict), else the generic message
+          const data = (await res.json().catch(() => null)) as { error?: unknown } | null;
+          throw new Error(typeof data?.error === 'string' ? data.error : 'Failed to save paths settings');
+        }
       });
       break;
 
     default:
       throw new Error('Unknown settings tab or tab handles its own saving');
   }
+  return result;
 };
+
+/** Why the Paths tab can't be saved as it is (a hard link with tags or chapter merge), or null. */
+export const pathsPlacementConflict = (settings: Settings): string | null =>
+  placementConflict({
+    backendMode: settings.backendMode,
+    placement: parseFilePlacement(settings.paths.filePlacement),
+    tagging: settings.paths.metadataTaggingEnabled,
+    merge: settings.paths.chapterMergingEnabled,
+  });
 
 /**
  * Validates that authentication is properly configured in Audiobookshelf mode
@@ -260,9 +336,10 @@ export const getTabValidation = (
     case 'download':
       return validated.download;
     case 'paths':
-      return validated.paths;
+      return validated.paths && pathsPlacementConflict(settings) === null;
     case 'ebook':
     case 'bookdate':
+    case 'discord':
     case 'api':
       return true; // These tabs handle their own saving
     default:
@@ -282,5 +359,6 @@ export const getTabs = (backendMode: 'plex' | 'audiobookshelf') => [
   { id: 'ebook' as const, label: 'E-book Sidecar', icon: '📖' },
   { id: 'bookdate' as const, label: 'BookDate', icon: '📚' },
   { id: 'notifications' as const, label: 'Notifications', icon: '🔔' },
+  { id: 'discord' as const, label: 'Discord', icon: '💬' },
   { id: 'api' as const, label: 'API', icon: '🔑' },
 ];
