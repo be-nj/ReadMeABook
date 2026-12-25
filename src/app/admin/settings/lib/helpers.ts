@@ -156,9 +156,7 @@ export const saveTabSettings = async (
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(settings.audiobookshelf),
-        }).then(res => {
-          if (!res.ok) throw new Error('Failed to save Audiobookshelf settings');
-        });
+        }).then(res => throwUnlessOk(res, 'Failed to save Audiobookshelf settings'));
         void mutate(PROVIDERS_KEY); // the pages' Explicit mark flag (#542)
       }
       break;
@@ -294,6 +292,16 @@ export const validateAuthSettings = (settings: Settings): { valid: boolean; mess
   return { valid: true };
 };
 
+/** What the Audiobookshelf libraries still need before they can be saved, or null */
+export const shelvesIncomplete = (settings: Settings): string | null => {
+  if (settings.backendMode !== 'audiobookshelf') return null;
+  const shelves = settings.audiobookshelf.shelves || [];
+  if (shelves.length === 0) return 'Please enable at least one library';
+  if (shelves.some((s) => !s.language)) return 'Please choose an Audible store for every enabled library';
+  if (shelves.some((s) => !s.mediaPath.trim())) return 'Please enter a media output path for every enabled library';
+  return null;
+};
+
 /**
  * Gets validation status for the current tab
  */
@@ -313,7 +321,7 @@ export const getTabValidation = (
 ): boolean => {
   switch (activeTab) {
     case 'library':
-      return settings.backendMode === 'plex' ? validated.plex : validated.audiobookshelf;
+      return settings.backendMode === 'plex' ? validated.plex : validated.audiobookshelf && shelvesIncomplete(settings) === null;
     case 'auth':
       // If OIDC is enabled, it must be validated
       // If OIDC is disabled, we don't require validation for it

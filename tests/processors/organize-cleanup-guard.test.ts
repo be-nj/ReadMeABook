@@ -281,6 +281,24 @@ describe('post-organize cleanup safety', () => {
     expect(clientState.postProcess).toHaveBeenCalledWith('nzo_1');
   });
 
+  it('removes the folder a client names with a trailing space the filesystem dropped', async () => {
+    const download = path.join(downloads, 'Book.Name');
+    const source = mkfile(path.join(download, 'Book.m4b'));
+    const target = path.join(media, 'Author', 'Book');
+    const targetFile = mkfile(path.join(target, 'Book.m4b'));
+    useHistory(historyRow({ downloadPath: `${download} ` }));
+    organizerMock.organize.mockResolvedValue({
+      success: true, targetPath: target, filesMovedCount: 1, errors: [], audioFiles: [targetFile],
+      records: [{ source, target: targetFile, status: 'copied', verified: true }],
+      inventory: { kind: 'audio', files: [source], complete: true },
+    });
+
+    await runOrganize({ downloadPath: `${download} `, downloadHistoryId: 'dh-1' });
+
+    expect(fs.existsSync(download)).toBe(false);
+    expect(fs.existsSync(targetFile)).toBe(true);
+  });
+
   it('derives the protocol from the download client when the indexer has none', async () => {
     indexers = [{ id: 7, removeAfterProcessing: true }];
     const download = path.join(downloads, 'Book.Name');

@@ -22,6 +22,8 @@ import {
   ArrowPathIcon,
   MagnifyingGlassIcon,
 } from '@heroicons/react/24/outline';
+import { ShelfScopeSelect } from '@/components/ui/ShelfScopeSelect';
+import { useShelves } from '@/lib/hooks/useAudiobooks';
 import { fetchWithAuth } from '@/lib/utils/api';
 import { RootEntry, DirectoryEntry } from './types';
 
@@ -39,9 +41,13 @@ function SkeletonRow() {
 
 interface ScanFolderStepProps {
   onFolderSelected: (rootPath: string) => void;
+  /** The shelf whose Audible stores the books are looked up in; '' = the primary one */
+  shelf: string;
+  onShelfChange: (libraryId: string) => void;
 }
 
-export function ScanFolderStep({ onFolderSelected }: ScanFolderStepProps) {
+export function ScanFolderStep({ onFolderSelected, shelf, onShelfChange }: ScanFolderStepProps) {
+  const { shelves } = useShelves();
   const [roots, setRoots] = useState<RootEntry[]>([]);
   const [currentPath, setCurrentPath] = useState<string | null>(null);
   const [entries, setEntries] = useState<DirectoryEntry[]>([]);
@@ -293,7 +299,7 @@ export function ScanFolderStep({ onFolderSelected }: ScanFolderStepProps) {
 
       {/* Footer: Scan this folder */}
       {currentPath && !isLoading && (
-        <div className="px-5 py-3.5 border-t border-gray-200 dark:border-gray-700/50 bg-gray-50/50 dark:bg-gray-800/30 flex items-center justify-between gap-4">
+        <div className="px-5 py-3.5 border-t border-gray-200 dark:border-gray-700/50 bg-gray-50/50 dark:bg-gray-800/30 flex flex-wrap items-center justify-between gap-4">
           <div className="text-sm text-gray-600 dark:text-gray-400 min-w-0">
             <p className="font-mono text-xs text-gray-500 dark:text-gray-500 truncate">{currentPath}</p>
             {entries.length > 0 && (
@@ -302,6 +308,7 @@ export function ScanFolderStep({ onFolderSelected }: ScanFolderStepProps) {
               </p>
             )}
           </div>
+          <ShelfScopeSelect id="bulk-import-shelf" shelves={shelves} value={shelf} onChange={onShelfChange} className="min-w-0 sm:ml-auto" />
           <button
             onClick={() => onFolderSelected(currentPath)}
             className="flex-shrink-0 flex items-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium rounded-xl transition-colors"

@@ -133,6 +133,26 @@ describe('createRequestForUser — shelf routing', () => {
     expect(createdAudiobookData().shelfLibraryId).toBe('kids-lib');
   });
 
+  const createdStatus = () => prismaMock.request.create.mock.calls.at(-1)?.[0]?.data?.status;
+
+  it('an auto-approved request waits for an admin when no shelf matches, and goes on when one is chosen', async () => {
+    audibleServiceMock.getAudiobookDetails.mockResolvedValue({ language: 'French', genres: [] });
+    const { createRequestForUser } = await import('@/lib/services/request-creator.service');
+    await createRequestForUser(USER, TEST_AUDIOBOOK, { bypassIgnore: true });
+    expect(createdStatus()).toBe('awaiting_approval');
+
+    await createRequestForUser(USER, TEST_AUDIOBOOK, { bypassIgnore: true, shelfLibraryId: 'en-lib' });
+    expect(createdStatus()).toBe('pending');
+  });
+
+  it('a single shelf takes every language, as before', async () => {
+    getShelvesMock.mockResolvedValue([SHELVES[0]]);
+    audibleServiceMock.getAudiobookDetails.mockResolvedValue({ language: 'French', genres: [] });
+    const { createRequestForUser } = await import('@/lib/services/request-creator.service');
+    await createRequestForUser(USER, TEST_AUDIOBOOK, { bypassIgnore: true });
+    expect(createdStatus()).toBe('pending');
+  });
+
   it('leaves shelf fields unset when no shelf matches the language', async () => {
     audibleServiceMock.getAudiobookDetails.mockResolvedValue({ language: 'French', genres: [] });
     const { createRequestForUser } = await import('@/lib/services/request-creator.service');

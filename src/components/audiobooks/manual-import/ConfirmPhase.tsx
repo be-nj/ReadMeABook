@@ -22,6 +22,8 @@ interface ConfirmPhaseProps {
   checkedFiles: Set<string>;
   isImporting: boolean;
   importError: string | null;
+  /** The error is a warning: the button imports anyway */
+  canConfirm?: boolean;
   slideClass: string;
   cleanupSource: boolean;
   onCleanupSourceChange: (value: boolean) => void;
@@ -39,6 +41,7 @@ export function ConfirmPhase({
   checkedFiles,
   isImporting,
   importError,
+  canConfirm = false,
   slideClass,
   cleanupSource,
   onCleanupSourceChange,
@@ -165,9 +168,14 @@ export function ConfirmPhase({
 
       {/* Error display */}
       {importError && (
-        <div className="mx-5 mb-2 p-3 rounded-xl bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800/50 flex items-start gap-2.5">
-          <ExclamationCircleIcon className="w-5 h-5 text-red-500 dark:text-red-400 flex-shrink-0 mt-0.5" />
-          <p className="text-sm text-red-700 dark:text-red-300">{importError}</p>
+        <div
+          role="alert"
+          className={canConfirm
+            ? 'mx-5 mb-2 p-3 rounded-xl bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800/50 flex items-start gap-2.5'
+            : 'mx-5 mb-2 p-3 rounded-xl bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800/50 flex items-start gap-2.5'}
+        >
+          <ExclamationCircleIcon className={`w-5 h-5 flex-shrink-0 mt-0.5 ${canConfirm ? 'text-amber-500 dark:text-amber-400' : 'text-red-500 dark:text-red-400'}`} />
+          <p className={`text-sm ${canConfirm ? 'text-amber-800 dark:text-amber-200' : 'text-red-700 dark:text-red-300'}`}>{importError}</p>
         </div>
       )}
 
@@ -195,7 +203,7 @@ export function ConfirmPhase({
               Importing...
             </>
           ) : (
-            'Start Import'
+            canConfirm ? 'Import Anyway' : 'Start Import'
           )}
         </button>
       </div>

@@ -16,12 +16,13 @@ const jobQueueMock = vi.hoisted(() => ({
   addNotificationJob: vi.fn(() => Promise.resolve()),
 }));
 const audibleMock = vi.hoisted(() => ({ getAudiobookDetails: vi.fn() }));
+const shelfStoreMock = vi.hoisted(() => ({ getAudiobookDetails: vi.fn() }));
 const matcherMock = vi.hoisted(() => ({ findPlexMatch: vi.fn() }));
 const authState = vi.hoisted(() => ({ user: { id: 'user-1', role: 'user' } as { id: string; role: string } | null }));
 
 vi.mock('@/lib/db', () => ({ prisma: prismaMock }));
 vi.mock('@/lib/services/job-queue.service', () => ({ getJobQueueService: () => jobQueueMock }));
-vi.mock('@/lib/integrations/audible.service', () => ({ getAudibleService: () => audibleMock }));
+vi.mock('@/lib/integrations/audible.service', () => ({ getAudibleService: (region?: string) => (region ? shelfStoreMock : audibleMock) }));
 vi.mock('@/lib/utils/audiobook-matcher', () => matcherMock);
 vi.mock('@/lib/middleware/auth', () => ({
   requireAuth: vi.fn((_req: unknown, handler: (req: unknown) => unknown) => handler({ user: authState.user })),
@@ -117,6 +118,22 @@ describe('POST /api/audiobooks/[asin]/fetch-ebook: availability', () => {
   ])('Audible %s → 404', async (_label, arrange) => {
     arrange();
     expect(await post()).toEqual({ status: 404, body: { error: 'Audiobook not found on Audible' } });
+  });
+
+  it("an ASIN only a shelf's store knows is found there (multi-library)", async () => {
+    const { getConfigService } = await import('@/lib/services/config.service');
+    setConfig({
+      ebook_annas_archive_enabled: 'true',
+      'system.backend_mode': 'audiobookshelf',
+      'audiobookshelf.shelves': JSON.stringify([
+        { libraryId: 'lib-b', language: 'en', audience: 'adult', region: 'uk', regions: ['uk'], mediaPath: '/m/b', isPrimary: true },
+      ]),
+    });
+    getConfigService().clearCache();
+    audibleMock.getAudiobookDetails.mockResolvedValue(null);
+    shelfStoreMock.getAudiobookDetails.mockResolvedValue(AUDIBLE);
+    expect((await post()).status).toBe(201);
+    getConfigService().clearCache();
   });
 
   it('no available audiobook request and no library match → 400', async () => {

@@ -13,13 +13,16 @@ import { denyWithoutInteractiveSearchAccess } from '@/lib/middleware/interactive
 import { guardTorrentSelection, rejectedSelectionResponse } from '@/lib/services/download-selection-guard';
 import { hideStoredPick } from '@/lib/services/request-detail-query';
 import { readJsonBody } from '@/lib/utils/request-body';
+import { lookUpBookDetails } from '@/lib/services/request-book-details';
+import { resolveShelfForSavedBook, shelfColumns } from '@/lib/services/request-shelf';
 import { refuseAccessRequest } from '@/lib/services/access-request-guard';
 
 const logger = RMABLogger.create('API.SelectTorrent');
 
 /**
  * POST /api/requests/[id]/select-torrent
- * Select and download a specific torrent from interactive search results
+ * Select and download a specific torrent from interactive search results.
+ * `shelfLibraryId` (+ `forceShelfOverride`, admins): the shelf changed in the dialog; without it the saved one stays.
  */
 export async function POST(
   request: NextRequest,
@@ -41,7 +44,7 @@ export async function POST(
       const bodyResult = await readJsonBody(req);
       if (!bodyResult.ok) return bodyResult.response;
       const body = bodyResult.data;
-      const { torrent: rawTorrent } = (body ?? {}) as { torrent?: TorrentResult };
+      const { torrent: rawTorrent, shelfLibraryId, forceShelfOverride } = (body ?? {}) as { torrent?: TorrentResult; shelfLibraryId?: unknown; forceShelfOverride?: unknown };
 
       // Only magnet links or Prowlarr download links may be fetched on the user's behalf
       const torrentCheck = await guardTorrentSelection(rawTorrent);
@@ -129,6 +132,23 @@ export async function POST(
           const globalAutoApprove = globalConfig === null ? true : globalConfig.value === 'true';
           needsApproval = !globalAutoApprove;
         }
+      }
+
+      if (typeof shelfLibraryId === 'string' && shelfLibraryId) {
+        const book = requestRecord.audiobook;
+        const shelf = await resolveShelfForSavedBook({
+          asin: book.audibleAsin ?? '',
+          title: book.title,
+          saved: book,
+          shelfOverride: shelfLibraryId,
+          force: forceShelfOverride === true && req.user.role === 'admin',
+          details: async () => (book.audibleAsin ? lookUpBookDetails(book.audibleAsin, { fillSeries: false }) : null),
+        });
+        if (!shelf.ok) {
+          return NextResponse.json({ error: 'UnsafeAudienceOverride', message: shelf.message }, { status: 409 });
+        }
+        const target = shelfColumns(shelf);
+        if ('shelfLibraryId' in target) await prisma.audiobook.update({ where: { id: book.id }, data: target });
       }
 
       const jobQueue = getJobQueueService();

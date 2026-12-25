@@ -13,6 +13,8 @@ import { prisma } from '@/lib/db';
 import { IMPORT_BLOCKING_STATUSES } from '@/lib/constants/request-statuses';
 import { lookUpBookDetails } from '@/lib/services/request-book-details';
 import { getMediaDir } from '@/lib/utils/media-dir';
+import { ownedRows } from '@/lib/services/owned-libraries';
+import { BOOKDROP_PATH, getShelfImportDirs } from '@/lib/utils/import-roots';
 
 export interface ImportBlock {
   inLibrary: boolean;
@@ -29,9 +31,11 @@ export async function getImportBlocks(asins: string[]): Promise<Map<string, Impo
   const blocks = new Map<string, ImportBlock>();
   if (unique.length === 0) return blocks;
 
+  const owned = await ownedRows();
   const [libraryRows, requestRows] = await Promise.all([
     prisma.plexLibrary.findMany({
       where: {
+        ...owned,
         OR: [
           ...unique.map((asin) => ({ asin: { equals: asin, mode: 'insensitive' as const } })),
           ...unique.map((asin) => ({ plexGuid: { contains: asin } })),
@@ -144,8 +148,6 @@ export async function resolveBookByAsin(asin: string, { fillSeries = true }: { f
 
 // ---- Media-folder rows (the review screen offers no Change match on them) ----
 
-const BOOKDROP_PATH = '/bookdrop';
-
 /** Scan roots for classification, each resolved through symlinks, `/`-separated. */
 export interface ImportRoots {
   media: string[];
@@ -155,7 +157,7 @@ export interface ImportRoots {
 const toPosix = (p: string) => p.replace(/\\/g, '/');
 
 /** The real path (symlinks resolved) when it exists, else the resolved path. */
-async function realPath(p: string): Promise<string> {
+export async function realPath(p: string): Promise<string> {
   const resolved = path.resolve(p);
   try {
     return toPosix(await fs.realpath(resolved));
@@ -169,11 +171,12 @@ function isUnder(p: string, root: string): boolean {
   return p === root || p.startsWith(`${root}/`);
 }
 
-/** The media folder (getMediaDir) and the other roots (download_dir, /bookdrop when mounted). */
+/** The media folders (getMediaDir and the shelves' folders) and the other roots (download_dir, /bookdrop when mounted). */
 export async function loadImportRoots(): Promise<ImportRoots> {
-  const [downloadDir, mediaDir] = await Promise.all([
+  const [downloadDir, mediaDir, shelfDirs] = await Promise.all([
     prisma.configuration.findUnique({ where: { key: 'download_dir' } }),
     getMediaDir(),
+    getShelfImportDirs(),
   ]);
   const others: string[] = [];
   if (downloadDir?.value) others.push(await realPath(downloadDir.value));
@@ -182,7 +185,7 @@ export async function loadImportRoots(): Promise<ImportRoots> {
   } catch {
     /* not mounted */
   }
-  return { media: [await realPath(mediaDir)], others };
+  return { media: [...new Set(await Promise.all([mediaDir, ...shelfDirs].map(realPath)))], others };
 }
 
 /** The deepest root holding the path decides; media wins a tie (download_dir equal to media_dir). */

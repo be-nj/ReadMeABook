@@ -4,7 +4,7 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server';
-import { getAudibleService } from '@/lib/integrations/audible.service';
+import { searchStores } from '@/lib/services/search-stores';
 import { enrichAudiobooksWithMatches } from '@/lib/utils/audiobook-matcher';
 import { deduplicateAndCollectGroups } from '@/lib/utils/deduplicate-audiobooks';
 import { editionsByCard } from '@/lib/utils/collapsed-card-editions';
@@ -14,8 +14,8 @@ import { getOptionalAuthUser } from '@/lib/middleware/auth';
 import { RMABLogger } from '@/lib/utils/logger';
 import { annotateWithIgnoreStatus } from '@/lib/utils/ignored-audiobooks';
 import { getConfigService } from '@/lib/services/config.service';
-import { AUDIBLE_REGIONS, type AudibleRegion } from '@/lib/types/audible';
-import { shelfRegions } from '@/lib/utils/shelf-regions';
+import type { AudibleRegion } from '@/lib/types/audible';
+import { asAudibleRegion, shelfRegions } from '@/lib/utils/shelf-regions';
 import { LANGUAGE_DISPLAY_NAMES } from '@/lib/constants/language-config';
 import { hasSearchFilters, overlongSearchFilters, readSearchFilters, SEARCH_FILTER_MAX_LENGTH } from '@/lib/utils/search-filters';
 
@@ -32,9 +32,8 @@ async function resolveSearchRegions(
   regionParam: string | null,
   shelfParam: string | null,
 ): Promise<{ regions: Array<AudibleRegion | undefined>; shelf: string | null }> {
-  if (regionParam && regionParam in AUDIBLE_REGIONS) {
-    return { regions: [regionParam as AudibleRegion], shelf: null };
-  }
+  const region = asAudibleRegion(regionParam);
+  if (region) return { regions: [region], shelf: null };
   try {
     const shelves = await getConfigService().getShelves();
     const chosen =
@@ -56,7 +55,8 @@ async function resolveSearchRegions(
  * Search for audiobooks on Audible. Needs keywords (q) or at least one title/author/narrator filter;
  * all four are trimmed (blank counts as absent), each filter at most SEARCH_FILTER_MAX_LENGTH characters.
  * A shelf's stores are searched in parallel and merged; every result carries the `region` it came
- * from (ASINs are store-specific).
+ * from (ASINs are store-specific). `failedRegions`: stores whose books are missing because they did not
+ * answer; pass them as `without=uk,...` with the later pages.
  */
 export async function GET(request: NextRequest) {
   try {
@@ -87,17 +87,21 @@ export async function GET(request: NextRequest) {
 
     const { regions, shelf } = await resolveSearchRegions(searchParams.get('region'), searchParams.get('shelf'));
 
-    const perRegion = await Promise.all(
-      regions.map(async (region) => {
-        const audibleService = getAudibleService(region);
-        const result = await audibleService.search(query, page, { filters });
-        const searchedRegion = region ?? audibleService.getRegion();
-        for (const book of result.results) {
-          (book as { region?: string }).region = searchedRegion;
-        }
-        return { ...result, region: searchedRegion };
-      }),
-    );
+    // A store that failed on an earlier page stays out of the later ones: its first books would be missing
+    const without = page > 1 ? (searchParams.get('without') ?? '').split(',') : [];
+    const remaining = regions.filter((region) => !region || !without.includes(region));
+    const asked = remaining.length > 0 ? remaining : regions;
+
+    const perRegion = await searchStores(asked, query, page, { filters });
+    for (const { results, region } of perRegion) {
+      for (const book of results) (book as { region?: string }).region = region;
+    }
+
+    const failedNow = perRegion.filter((r) => r.failed).map((r) => r.region);
+    const failedRegions = [
+      ...regions.filter((region): region is AudibleRegion => !!region && !asked.includes(region)),
+      ...(failedNow.length < perRegion.length ? failedNow : []),
+    ];
 
     const filteredRegion = perRegion.find((r) => r.languageFilter)?.languageFilter;
 
@@ -146,6 +150,7 @@ export async function GET(request: NextRequest) {
       hasMore: results.hasMore,
       regions: perRegion.map((r) => r.region),
       shelf,
+      ...(failedRegions.length > 0 && { failedRegions }),
       // Only while the admin language filter is on: a page can then be empty with hasMore
       ...(results.languageFilter && {
         hiddenCount: results.languageFilter.hiddenCount,

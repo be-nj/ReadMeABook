@@ -13,6 +13,7 @@ export const BULK_IMPORT_REFUSAL = {
   lookupFailed: 'Failed to fetch audiobook details',
   inLibrary: 'Already in your library',
   requested: 'Already requested',
+  noLibrary: 'No library matches its language and audience; use Manual Import and pick the library',
 } as const;
 
 /** The review row's marker when another included row names the same book (it is held back, not sent). */

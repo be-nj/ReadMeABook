@@ -7,18 +7,19 @@
  *
  * Multi-library: when no explicit libraryId is supplied, every configured
  * Audiobookshelf library is scanned (see getAudiobookshelfLibraryIds). Per-library
- * work (fetch/upsert/ABS-match/stale-removal) is scoped by plexLibraryId, so scanning
- * one library never disturbs another. Global passes (orphan cleanup, request matching)
- * run once after all libraries are scanned. Ownership is the union across libraries.
+ * work (fetch/upsert/ABS-match) is scoped by plexLibraryId, so scanning one library never
+ * disturbs another, and one that can't be read is skipped. Stale rows are removed per library
+ * once all are listed. Global passes (orphan cleanup, request matching) run after that. Ownership is the union across libraries.
  */
 
 import { ScanPlexPayload } from '../services/job-queue.service';
 import { prisma } from '../db';
 import { getLibraryService } from '../services/library';
 import { getConfigService } from '../services/config.service';
+import { shelfHomeStore } from '../services/shelf-home-store';
 import { getThumbnailCacheService } from '../services/thumbnail-cache.service';
 import { RMABLogger } from '../utils/logger';
-import { resetRequestsAfterLibraryRemoval } from './library-removal';
+import { resetRequestsAfterLibraryRemoval, type RemovedBook } from './library-removal';
 import { createLibraryRowUnlessPresent } from './library-row-insert';
 import { matchRequestsToLibrary } from '../services/library/match-requests';
 import { followLibraryAsins } from '../services/library/follow-library-asin';
@@ -26,12 +27,14 @@ import { cacheLibraryCover } from '../services/library/library-cover';
 import { warnPlexItemsWithoutAudibleId } from '../services/library/plex-audible-id-check';
 import type { LibraryItem } from '../services/library/ILibraryService';
 
+type ScanLogger = ReturnType<typeof RMABLogger.forJob>;
+
 interface ScanLibraryDeps {
   libraryService: Awaited<ReturnType<typeof getLibraryService>>;
   backendMode: 'plex' | 'audiobookshelf';
   thumbnailCacheService: ReturnType<typeof getThumbnailCacheService>;
   coverCachingParams: { backendBaseUrl: string; authToken: string; backendMode: 'plex' | 'audiobookshelf' };
-  logger: ReturnType<typeof RMABLogger.forJob>;
+  logger: ScanLogger;
 }
 
 interface ScanLibraryResult {
@@ -40,16 +43,13 @@ interface ScanLibraryResult {
   newCount: number;
   updatedCount: number;
   skippedCount: number;
-  staleRemovedCount: number;
-  audiobooksReset: number;
-  requestsReset: number;
   results: Array<{ id: string; plexGuid: string; title: string; author: string }>;
 }
 
 /**
  * Scan a single library: fetch its items, upsert into plex_library (tagged with
- * the library id), trigger ABS metadata matching, and remove this library's stale
- * records. All work here is scoped to `targetLibraryId`.
+ * the library id) and trigger ABS metadata matching. All work here is scoped to
+ * `targetLibraryId`.
  */
 async function scanSingleLibrary(targetLibraryId: string, deps: ScanLibraryDeps): Promise<ScanLibraryResult> {
   const { libraryService, backendMode, thumbnailCacheService, coverCachingParams, logger } = deps;
@@ -178,95 +178,81 @@ async function scanSingleLibrary(targetLibraryId: string, deps: ScanLibraryDeps)
   if (backendMode === 'audiobookshelf') {
     logger.info(`Checking for Audiobookshelf items without ASIN...`);
     const { matchItemsWithoutAsin } = await import('../services/audiobookshelf/match-missing-asins');
-    const matchResult = await matchItemsWithoutAsin(libraryItems, logger);
+    const matchResult = await matchItemsWithoutAsin(libraryItems, logger, 'items', await shelfHomeStore(targetLibraryId));
     if (matchResult.considered === 0) {
       logger.info(`All items have ASIN, no metadata match needed`);
     }
   }
 
-  // 5. Remove stale records from plex_library (items no longer in the actual library)
-  // This ensures the database is a fresh snapshot of the library state.
-  // Scoped to this library via plexLibraryId, so other libraries are untouched
+  return { libraryItems, newCount, updatedCount, skippedCount, results };
+}
+
+/** Rows of a listed library whose item is gone. Nothing for a listing without items: it may be a failed one. */
+async function findStaleItems(targetLibraryId: string, libraryItems: LibraryItem[], logger: ScanLogger) {
   logger.info(`Checking for stale library records...`);
 
   const scannedPlexGuids = libraryItems
     .filter(item => item.externalId)
     .map(item => item.externalId);
 
-  let staleRemovedCount = 0;
-  let audiobooksReset = 0;
-  let requestsReset = 0;
-
   // Safety check: Only remove stale records if we actually scanned items
   // This prevents accidentally deleting everything if the library scan fails or returns empty
-  if (scannedPlexGuids.length > 0) {
-    // Find all plex_library entries for this library that were NOT seen in this scan
-    const staleLibraryItems = await prisma.plexLibrary.findMany({
-      where: {
-        plexLibraryId: targetLibraryId,
-        plexGuid: {
-          notIn: scannedPlexGuids,
-        },
-      },
-    });
-
-    if (staleLibraryItems.length > 0) {
-    logger.info(`Found ${staleLibraryItems.length} stale library records to remove`);
-
-    // For each stale library item, clean up references
-    for (const staleItem of staleLibraryItems) {
-      try {
-        // Find audiobooks that reference this stale library item
-        const linkedAudiobooks = await prisma.audiobook.findMany({
-          where: {
-            OR: [
-              { plexGuid: staleItem.plexGuid },
-              { absItemId: staleItem.plexGuid },
-            ],
-          },
-          include: {
-            requests: {
-              where: { deletedAt: null },
-            },
-          },
-        });
-
-        // Reset audiobook records and their requests
-        for (const audiobook of linkedAudiobooks) {
-          // Clear library linkage (and the library ASIN followed from that item, #325a)
-          await prisma.audiobook.update({
-            where: { id: audiobook.id },
-            data: { status: 'requested', plexGuid: null, absItemId: null, libraryAsin: null, updatedAt: new Date() },
-          });
-
-          audiobooksReset++;
-
-          // 'available' requests: 'failed' when the files are gone too, else 'downloaded' (#214)
-          requestsReset += await resetRequestsAfterLibraryRemoval(audiobook, logger);
-
-          logger.info(`Reset audiobook "${staleItem.title}" (no longer in library)`);
-        }
-
-        // Delete the stale library record
-        await prisma.plexLibrary.delete({
-          where: { id: staleItem.id },
-        });
-
-        staleRemovedCount++;
-      } catch (error) {
-        logger.error(`Failed to remove stale library item "${staleItem.title}": ${error instanceof Error ? error.message : 'Unknown error'}`);
-      }
-    }
-
-      logger.info(`Removed ${staleRemovedCount} stale records, reset ${audiobooksReset} audiobooks and ${requestsReset} requests`);
-    } else {
-      logger.info(`No stale library records found`);
-    }
-  } else {
+  if (scannedPlexGuids.length === 0) {
     logger.warn(`Scan returned no items for ${targetLibraryId} - skipping stale record cleanup to prevent data loss`);
+    return [];
   }
 
-  return { libraryItems, newCount, updatedCount, skippedCount, staleRemovedCount, audiobooksReset, requestsReset, results };
+  // Scoped to this library via plexLibraryId, so other libraries are untouched
+  return prisma.plexLibrary.findMany({
+    where: {
+      plexLibraryId: targetLibraryId,
+      plexGuid: {
+        notIn: scannedPlexGuids,
+      },
+    },
+  });
+}
+
+type UnlinkedBook = RemovedBook & { id: string; audibleAsin: string | null; libraryAsin: string | null };
+
+/**
+ * Take a book off a library item that no longer exists. While another configured library holds the same
+ * ASIN (the book was moved between shelves, or there were two copies) it stays owned: it is linked to that
+ * item and its requests keep their status. Otherwise it is unlinked and its requests move on (#214).
+ */
+async function unlinkFromLibrary(
+  audiobook: UnlinkedBook,
+  otherCopies: { libraryIds: string[]; goneGuids: string[] } | null,
+  logger: ScanLogger
+): Promise<{ relinked: boolean; requestsReset: number }> {
+  const asins = [...new Set([audiobook.libraryAsin, audiobook.audibleAsin].filter((asin): asin is string => !!asin))];
+  const copy = otherCopies && asins.length > 0
+    ? await prisma.plexLibrary.findFirst({
+        where: {
+          plexLibraryId: { in: otherCopies.libraryIds },
+          plexGuid: { notIn: otherCopies.goneGuids },
+          OR: asins.map((asin) => ({ asin: { equals: asin, mode: 'insensitive' as const } })),
+        },
+        select: { plexGuid: true, plexLibraryId: true },
+      })
+    : null;
+  if (copy) {
+    // followLibraryAsins fills in the library ASIN of the new item later in this run
+    await prisma.audiobook.update({
+      where: { id: audiobook.id },
+      data: { plexGuid: null, absItemId: copy.plexGuid, libraryAsin: null, updatedAt: new Date() },
+    });
+    logger.info(`"${audiobook.title}" is still in library ${copy.plexLibraryId}; linked to item ${copy.plexGuid}`);
+    return { relinked: true, requestsReset: 0 };
+  }
+
+  // Clear library linkage (and the library ASIN followed from that item, #325a)
+  await prisma.audiobook.update({
+    where: { id: audiobook.id },
+    data: { status: 'requested', plexGuid: null, absItemId: null, libraryAsin: null, updatedAt: new Date() },
+  });
+  // 'available' requests: 'failed' when the files are gone too, else 'downloaded' (#214)
+  return { relinked: false, requestsReset: await resetRequestsAfterLibraryRemoval(audiobook, logger) };
 }
 
 /**
@@ -331,16 +317,81 @@ export async function processScanPlex(payload: ScanPlexPayload): Promise<any> {
     let requestsReset = 0;
     const results: ScanLibraryResult['results'] = [];
 
+    // One library that can't be read (deleted in Audiobookshelf, server error) leaves the others alone;
+    // its rows stay as they are. Only when none could be read does the job fail.
+    const listed: Array<{ libraryId: string; items: LibraryItem[] }> = [];
+    const failedLibraryIds: string[] = [];
+    let lastError: unknown;
     for (const targetLibraryId of libraryIds) {
-      const r = await scanSingleLibrary(targetLibraryId, deps);
-      libraryItems.push(...r.libraryItems);
-      newCount += r.newCount;
-      updatedCount += r.updatedCount;
-      skippedCount += r.skippedCount;
-      staleRemovedCount += r.staleRemovedCount;
-      audiobooksReset += r.audiobooksReset;
-      requestsReset += r.requestsReset;
-      results.push(...r.results);
+      try {
+        const r = await scanSingleLibrary(targetLibraryId, deps);
+        listed.push({ libraryId: targetLibraryId, items: r.libraryItems });
+        libraryItems.push(...r.libraryItems);
+        newCount += r.newCount;
+        updatedCount += r.updatedCount;
+        skippedCount += r.skippedCount;
+        results.push(...r.results);
+      } catch (error) {
+        lastError = error;
+        failedLibraryIds.push(targetLibraryId);
+        logger.error(`Library ${targetLibraryId} could not be scanned: ${error instanceof Error ? error.message : 'Unknown error'}`);
+      }
+    }
+    if (listed.length === 0) throw lastError;
+
+    // 5. Remove stale records from plex_library (items no longer in the actual library), so the
+    // database is a fresh snapshot. After every library is listed: a book moved to another shelf
+    // is then already known there
+    const staleLibraryItems: Awaited<ReturnType<typeof findStaleItems>> = [];
+    for (const { libraryId: listedId, items } of listed) {
+      staleLibraryItems.push(...(await findStaleItems(listedId, items, logger)));
+    }
+    const otherCopies = libraryIds.length > 1
+      ? { libraryIds, goneGuids: staleLibraryItems.map((item) => item.plexGuid) }
+      : null;
+
+    if (staleLibraryItems.length > 0) {
+      logger.info(`Found ${staleLibraryItems.length} stale library records to remove`);
+
+      for (const staleItem of staleLibraryItems) {
+        try {
+          // Find audiobooks that reference this stale library item
+          const linkedAudiobooks = await prisma.audiobook.findMany({
+            where: {
+              OR: [
+                { plexGuid: staleItem.plexGuid },
+                { absItemId: staleItem.plexGuid },
+              ],
+            },
+            include: {
+              requests: {
+                where: { deletedAt: null },
+              },
+            },
+          });
+
+          for (const audiobook of linkedAudiobooks) {
+            const unlinked = await unlinkFromLibrary(audiobook, otherCopies, logger);
+            if (unlinked.relinked) continue;
+            audiobooksReset++;
+            requestsReset += unlinked.requestsReset;
+            logger.info(`Reset audiobook "${staleItem.title}" (no longer in library)`);
+          }
+
+          // Delete the stale library record
+          await prisma.plexLibrary.delete({
+            where: { id: staleItem.id },
+          });
+
+          staleRemovedCount++;
+        } catch (error) {
+          logger.error(`Failed to remove stale library item "${staleItem.title}": ${error instanceof Error ? error.message : 'Unknown error'}`);
+        }
+      }
+
+      logger.info(`Removed ${staleRemovedCount} stale records, reset ${audiobooksReset} audiobooks and ${requestsReset} requests`);
+    } else {
+      logger.info(`No stale library records found`);
     }
 
     // 5b. Clean up orphaned audiobooks (audiobooks with plexGuid/absItemId that don't exist in plex_library)
@@ -387,22 +438,10 @@ export async function processScanPlex(payload: ScanPlexPayload): Promise<any> {
       try {
         logger.info(`Found orphaned audiobook: "${audiobook.title}" (linked to non-existent library item)`);
 
-        // Clear library linkage
-        await prisma.audiobook.update({
-          where: { id: audiobook.id },
-          data: {
-            status: 'requested',
-            plexGuid: null,
-            absItemId: null,
-            libraryAsin: null,
-            updatedAt: new Date(),
-          },
-        });
-
+        const unlinked = await unlinkFromLibrary(audiobook, otherCopies, logger);
+        if (unlinked.relinked) continue;
         orphanedAudiobooksReset++;
-
-        // 'available' requests: 'failed' when the files are gone too, else 'downloaded' (#214)
-        orphanedRequestsReset += await resetRequestsAfterLibraryRemoval(audiobook, logger);
+        orphanedRequestsReset += unlinked.requestsReset;
       } catch (error) {
         logger.error(`Failed to reset orphaned audiobook "${audiobook.title}": ${error instanceof Error ? error.message : 'Unknown error'}`);
       }
@@ -435,9 +474,12 @@ export async function processScanPlex(payload: ScanPlexPayload): Promise<any> {
 
     return {
       success: true,
-      message: `Library scan completed successfully (${backendMode})`,
+      message: failedLibraryIds.length > 0
+        ? `Library scan completed (${backendMode}); not readable: ${failedLibraryIds.join(', ')}`
+        : `Library scan completed successfully (${backendMode})`,
       backendMode,
       libraryIds,
+      ...(failedLibraryIds.length > 0 ? { failedLibraryIds } : {}),
       totalScanned: libraryItems.length,
       newCount,
       updatedCount,

@@ -14,7 +14,7 @@
  *  evidence: the audio files directly in the folder hash to the book's
  *     filesHash, and no subfolder holds audio
  * A missing folder counts as already gone only when the library looks mounted
- * (media_dir readable and not empty, and some other stored folder exists).
+ * (its media folder readable and not empty, and some other stored folder exists there).
  * Rules a-c apply to the canonical folder and, for a symlink, to the link's own
  * location too; only the link is then removed. Reuses the post-import delete
  * guard's canonicalization and its fail-closed root list.
@@ -54,40 +54,56 @@ export interface SafeLibraryDelete {
 
 const ROW_BATCH = 50;
 
+interface OtherBooks {
+  folders: Array<{ title: string; canonical: CanonicalPath }>;
+  missing: string[];
+}
+
 /**
  * Other books' stored folders, canonicalized; rows whose folder no longer exists are skipped.
- * `stored` counts every other row with a folder (missing or not).
+ * `missing` holds the stored paths of those.
  */
-async function otherBookFolders(bookId: string): Promise<{ folders: Array<{ title: string; canonical: CanonicalPath }>; stored: number }> {
+async function otherBookFolders(bookId: string): Promise<OtherBooks> {
   const rows = await prisma.audiobook.findMany({
     where: { id: { not: bookId }, filePath: { not: null } },
     select: { id: true, title: true, filePath: true },
   });
-  const folders: Array<{ title: string; canonical: CanonicalPath }> = [];
+  const folders: OtherBooks['folders'] = [];
+  const missing: string[] = [];
   for (let i = 0; i < rows.length; i += ROW_BATCH) {
     const batch = await Promise.all(
       rows.slice(i, i + ROW_BATCH).map(async (row) => {
-        if (!row.filePath || !(await fs.lstat(row.filePath).catch(() => null))) return null;
+        if (!row.filePath) return null;
+        if (!(await fs.lstat(row.filePath).catch(() => null))) {
+          missing.push(row.filePath);
+          return null;
+        }
         return { title: row.title, canonical: await canonicalize(row.filePath) };
       })
     );
     for (const folder of batch) if (folder) folders.push(folder);
   }
-  return { folders, stored: rows.length };
+  return { folders, missing };
 }
 
 /**
  * Why a missing stored folder may not mean "already gone": the media volume
  * looks unmounted (media_dir unreadable or empty, e.g. the container started
  * before an NFS/SMB mount), or no other book's stored folder exists either.
- * Null when the library looks mounted.
+ * With several media folders (`within`: the one holding the book) only the books in that one count:
+ * each can be a mount of its own. Null when the library looks mounted.
  */
-async function unmountedLibraryReason(mediaDir: string, others: { folders: unknown[]; stored: number }): Promise<string | null> {
+async function unmountedLibraryReason(mediaDir: string, others: OtherBooks, within: CanonicalPath | null): Promise<string | null> {
   const entries = await fs.readdir(mediaDir).catch(() => null);
   if (!entries || entries.length === 0) {
     return `the media library (${mediaDir}) is unreadable or empty; is the media volume mounted?`;
   }
-  if (others.stored > 0 && others.folders.length === 0) {
+  const found = within ? others.folders.filter((o) => isStrictlyInside(o.canonical, within)) : others.folders;
+  if (found.length > 0) return null;
+  const missing = within
+    ? (await Promise.all(others.missing.map(canonicalize))).filter((c) => isStrictlyInside(c, within))
+    : others.missing;
+  if (missing.length > 0) {
     return `no stored book folder exists under the media library (${mediaDir}); is the media volume mounted?`;
   }
   return null;
@@ -220,7 +236,7 @@ export async function assertSafeLibraryDelete(
   checkLocation(filePath, target, media, otherRoots, others, '');
   if (!entry) {
     // Already gone only if the library looks mounted; otherwise nothing is touched
-    const unmounted = await unmountedLibraryReason(roots.mediaDir, otherBooks);
+    const unmounted = await unmountedLibraryReason(roots.mediaDir, otherBooks, allMedia.length > 1 ? media : null);
     if (unmounted) throw new UnsafeDeleteError(filePath, `the folder is missing and ${unmounted}`);
     return { deletePath: target.path, canonicalPath: target.path, exists: false, roots };
   }

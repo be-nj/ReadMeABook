@@ -34,13 +34,13 @@ An Audible store (`us`, `uk`, `de`, …). ASINs are store-specific. A **Shelf** 
 The axis that splits a **Language** into separate **Shelves** — an *ordered, extensible* enum by age-appropriateness: `kids` < `teen` < `adult` (more tiers may be added). Inferred unreliably from a book's genres; therefore overridable. Ordering exists so a missing tier can fall back safely (see Routing).
 
 **Owned**:
-A book is owned if its ASIN (or a known sibling-edition ASIN) is present in the **Owned cache** — i.e. in *any* **Shelf**. Ownership is the union across Shelves.
+A book is owned if its ASIN (or a known sibling-edition ASIN) is present in the **Owned cache** — i.e. in *any* **Shelf**. Ownership is the union across Shelves; rows of an **ABS Library** that is no longer a **Shelf** stay cached but do not count.
 
 **Routing**:
-Assigning a requested book to a target **Shelf**. Hybrid: auto-*suggested* from **Language** (reliable) + **Audience** (best-guess), always overridable in the request dialog. When the exact **Audience** tier has no **Shelf**, the suggestion falls back *upward* to the next more-adult tier of the same **Language** (never younger — the safe direction), and to the primary **Shelf** as last resort. **Language**, by contrast, has *no* fallback: a book whose language matches no **Shelf** is requestable only by manual **Shelf** selection (there is no safe cross-language direction).
+Assigning a requested book to a target **Shelf**. Hybrid: auto-*suggested* from **Language** (reliable) + **Audience** (best-guess), always overridable in the request dialog. When the exact **Audience** tier has no **Shelf**, the suggestion falls back *upward* to the next more-adult tier of the same **Language** (never younger — the safe direction). **Language**, by contrast, has *no* fallback (there is no safe cross-language direction). A book no **Shelf** matches is never filed by guess: the request dialog asks for a **Shelf**, and a request made without the dialog waits until an admin chooses one.
 
 **Primary Shelf**:
-The one **Shelf** marked primary. The last-resort **Routing** fallback, and the search scope used only until the user picks a **Shelf** in the search page (remembered per browser). On migration from the single-library setup, the pre-existing library becomes the first **Shelf** and the primary; reassignable later.
+The one **Shelf** marked primary: the search scope used until the user picks a **Shelf**, and the tie-break when two **Shelves** fit a book equally well. Not a **Routing** fallback. On migration from the single-library setup, the pre-existing library becomes the first **Shelf** and the primary; reassignable later.
 
 ## Relationships
 

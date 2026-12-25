@@ -30,7 +30,7 @@ import type { Settings, Message } from './lib/types';
 import { isIndexerLoadFailureMessage, SAVED_RELOAD_FAILED_TEXT, useConfiguredIndexers } from './lib/useConfiguredIndexers';
 import { useSettingsTabUrlState } from './hooks/useSettingsTabUrlState';
 
-import { parseArrayToCommaSeparated, saveTabSettings, validateAuthSettings, getTabValidation, getTabs, pathsPlacementConflict, withSavedServerType, savedSnapshotOf } from './lib/helpers';
+import { parseArrayToCommaSeparated, saveTabSettings, validateAuthSettings, getTabValidation, getTabs, pathsPlacementConflict, shelvesIncomplete, withSavedServerType, savedSnapshotOf } from './lib/helpers';
 import { SERVER_TYPE_CHANGED_TEXT } from './tabs/IndexersTab/useIndexersSettings';
 
 // Saved while the indexer list was not loaded: nothing the admin could edit was lost (editing is locked)
@@ -379,7 +379,9 @@ function AdminSettingsContent() {
                     ? 'Please test the Prowlarr connection before saving'
                     : activeTab === 'paths' && pathsPlacementConflict(settings)
                       ? pathsPlacementConflict(settings)
-                      : 'Please test the connection before saving'}
+                      : activeTab === 'library' && validated.audiobookshelf && shelvesIncomplete(settings)
+                        ? shelvesIncomplete(settings)
+                        : 'Please test the connection before saving'}
                 </p>
               )}
             </div>

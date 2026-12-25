@@ -66,7 +66,7 @@ src/app/admin/settings/
 ## Sections
 
 1. **Plex** - URL, token (masked), library ID, Audible region, filesystem scan trigger toggle
-2. **Audiobookshelf** - URL, API token (masked), shelves (per enabled library: Audible store set via checkboxes — first enabled store = home store → language; audience; media path; primary radio), global Audible region (fallback), filesystem scan trigger toggle, requester tags toggle (`audiobookshelf.tag_requester`, `RequesterTagOption.tsx`; amber box of names that share, lack or overlap a tag while ticked; [requester-tags.md](features/requester-tags.md)), Explicit mark switch (`audiobookshelf.explicit_mark_enabled`, off by default, `ExplicitMarkOption.tsx`, field `explicitMarkEnabled`; [explicit-flag.md](features/explicit-flag.md))
+2. **Audiobookshelf** - URL, API token (masked), shelves (per enabled library: Audible store set via checkboxes; with 2+ stores a Home store select, which sets the language; audience; media path; primary radio), global Audible region (fallback), filesystem scan trigger toggle, requester tags toggle (`audiobookshelf.tag_requester`, `RequesterTagOption.tsx`; amber box of names that share, lack or overlap a tag while ticked; [requester-tags.md](features/requester-tags.md)), Explicit mark switch (`audiobookshelf.explicit_mark_enabled`, off by default, `ExplicitMarkOption.tsx`, field `explicitMarkEnabled`; [explicit-flag.md](features/explicit-flag.md))
 3. **Prowlarr** - URL, API key (masked), indexer selection with priority, seeding time, RSS monitoring toggle, **audiobook/ebook categories per indexer**
 4. **Download Client** - Type (qBittorrent, Transmission, SABnzbd), URL, credentials (masked), custom download path (per-client relative sub-path with live preview)
 5. **Paths** - Download + media directories, audiobook organization template, metadata tagging toggle, chapter merging toggle, Plex format coercion toggle. Audiobookshelf mode: the tagging toggle is replaced by the Library files section (`LibraryFilesSection.tsx`: File placement + Metadata radios, chapter merge moved in; guards both ways, stored conflict blocks Save via `pathsPlacementConflict()`) → [features/library-placement.md](features/library-placement.md)
@@ -161,7 +161,7 @@ src/app/admin/settings/
 **Configuration:**
 - Key: `audible.region` (string, default: 'us')
 - Supported regions: any key of `AUDIBLE_REGIONS` (see [integrations/audible.md](integrations/audible.md#region-configuration))
-- UI: Dropdown selector in Library tab (both Plex and Audiobookshelf settings), built from `AUDIBLE_REGIONS`; non-English regions show ` *` + amber warning
+- UI: Dropdown selector in Library tab (both Plex and Audiobookshelf settings), built from `AUDIBLE_REGIONS`; non-English regions show ` *` (Plex section: + amber warning)
 - No validation required (immediate save)
 - **Language filter:** checkbox `Only show books in {Language}` under the region (`audible.language_filter`, off by default), saved with the region ([audible-language-filter.md](integrations/audible-language-filter.md))
 
@@ -221,6 +221,18 @@ src/app/admin/settings/
 - `{primaryAuthor}/{title}` with author `Douglas Preston, Lincoln Child` → `Douglas Preston/Relic/`
 - `{author}/{series}/{seriesPart:00} - {title}` → `Douglas Preston, Lincoln Child/Pendergast/01 - Relic/`
 
+## Audiobookshelf Libraries (Shelves)
+
+**Rules** (`src/lib/utils/shelf-config.ts`, used by `getShelves()`, settings GET and settings PUT):
+- Save (`PUT /api/admin/settings/audiobookshelf`): one `setManyAtomic` transaction for URL, token, shelves and mirrors
+- 400 naming the library: listed twice, or media output path empty, relative, filesystem root or equal to the download directory. Not checked when disconnecting (empty URL)
+- Exactly one primary: the first marked shelf, else the first. Language always follows the home store; a sent `language` counts only without stores
+- Stores: the saved order counts, the first is the home store. Ticking a store appends it (home store and language stay); the Home store select moves one to the front
+- Turning a library off: its books no longer count as owned; cached rows and delivered requests stay. Open requests routed to it fail at import with `Library not set up any more: …`
+- Older clients without `shelves`: `libraryIds` keeps the stored shelves' stores, audience and path; a sent `libraryId` becomes primary. No ids sent = shelves untouched. Nothing stored yet = only `library_ids`/`library_id` are written
+- UI: Save needs a passed connection test and complete shelves (`shelvesIncomplete()` in `settings/lib/helpers.ts`: at least one library, each with a store and a path); the hint names what is missing. A shelf not in the loaded list shows as "Unknown library (<id>)" and can be unticked
+- Paths tab: changing the media directory moves every shelf whose path was the old one (same transaction). A download directory equal to a shelf's path → 400
+
 ## Filesystem Scan Trigger
 
 **Purpose:** Trigger Plex/Audiobookshelf to scan filesystem after organizing files for users with disabled filesystem watchers.
@@ -239,7 +251,7 @@ src/app/admin/settings/
 
 **Behavior:**
 - When enabled: After `organize_files` job completes, RMAB triggers filesystem scan in media server
-- Library scanned: audiobook import → audiobook library; ebook import → Audiobookshelf ebook library when set, else audiobook library (Plex: always the audiobook library)
+- Library scanned: audiobook import → the book's shelf library, else the primary one; ebook import → Audiobookshelf ebook library when set, else the book's shelf library, else the primary one (Plex: always the audiobook library)
 - When disabled: User relies on media server's filesystem watcher or manual scans
 - Error handling: Scan failures logged but don't fail organize job (graceful degradation)
 
@@ -389,7 +401,7 @@ src/app/admin/settings/
 - POST /api/bookdate/config - Save/update global BookDate configuration (admin only)
 - POST /api/bookdate/test-connection - Test AI provider connection and fetch available models (requires admin after setup)
 - DELETE /api/bookdate/swipes - Clear ALL users' swipe history and cached recommendations (admin only)
-- GET /api/bookdate/preferences - Get user's preferences (libraryScope, customPrompt)
+- GET /api/bookdate/preferences - Get user's preferences (libraryScope, libraryId, customPrompt)
 - PUT /api/bookdate/preferences - Update user's preferences (all authenticated users)
 
 ## Features

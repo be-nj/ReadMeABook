@@ -76,9 +76,18 @@ Result: Douglas Preston, Lincoln Child/Pendergast/01 - Relic/
 - **Why:** releases of different recordings often share one name (`Title by Author [ENG / M4B]`), so the search cannot tell them apart
 - **When:** client downloads only, after the download and before anything is copied (`src/lib/processors/organize-edition-check.ts`). Not manual or bulk imports
 - **Rule:** running time of the download (ffprobe, all files; total or one format) vs. Audible's for the ASIN. More than 5 % apart (at least 5 min) = held. MP3/AAC headers are re-measured by packets first. No listed time, slow lookup or unreadable file = imported as before
-- **Held:** `failed`, message starts with `EDITION_HELD_PREFIX`, one `request_error` notification, download kept, release not blocked (the right recording often has the same name)
-- **Next:** Interactive Search for another release, or admin menu **Import Anyway** (`POST /api/admin/requests/[id]/import-anyway`, imports with `acceptEdition`)
+- **Held:** `failed`, message starts with `EDITION_HELD_PREFIX`, one `request_error` notification, download kept, `download_history.edition_held = true`
+- **Search Again:** automatic searches for this book skip exactly the held release (`src/lib/utils/filter-held-releases.ts`: same torrent hash, download URL, or indexer page plus name; never by name alone, because the right recording often has the same name). Interactive Search still lists it; a release accepted with Import Anyway is not skipped
+- **Next:** Interactive Search for another release, or admin menu **Import Anyway** (`POST /api/admin/requests/[id]/import-anyway`, imports with `acceptEdition`; stored as `download_history.edition_accepted`, so later import attempts of that download are not held again, and reset when it is refused)
 - **Limit:** two recordings of nearly the same length are not told apart; an ASIN in the file name is only named in the message (one recording has different ASINs per store)
+- **Automatic re-requests** (shelf sync, watched lists) skip a held book: [release-blocklist.md](../admin-features/release-blocklist.md#automatic-re-requests-409)
+
+## Library Removed Before the Import
+
+- The book's saved library (`audiobooks.shelf_library_id`) is not among the enabled ones any more: nothing is copied (`ShelfRemovedError`, `src/lib/services/request-shelf.ts`)
+- Client download → `warn`, Manual/Bulk Import → `failed`; message starts with `SHELF_REMOVED_PREFIX` (`src/lib/constants/shelf-removed.ts`), no import retries; automatic re-requests skip it
+- **Next:** Manual Import with another library, or enable the library again and retry
+- Ebooks still go beside their audiobook
 
 ## Filesystem Scan Triggering
 
@@ -89,7 +98,7 @@ Result: Douglas Preston, Lincoln Child/Pendergast/01 - Relic/
 **Configuration:**
 - Plex: `plex.trigger_scan_after_import` (boolean, default: false)
 - Audiobookshelf: `audiobookshelf.trigger_scan_after_import` (boolean, default: false)
-- Audiobookshelf: `audiobookshelf.ebook_library_id` (optional) — library scanned after an ebook import; empty scans the audiobook library (for ebook templates that place ebooks outside the audiobook library's folders)
+- Audiobookshelf: `audiobookshelf.ebook_library_id` (optional) — library scanned after an ebook import; empty scans the library of the book's shelf, else the primary one (for ebook templates that place ebooks outside the audiobook library's folders)
 
 **Flow:**
 1. Files organized to media directory
@@ -379,6 +388,8 @@ When user deletes and re-requests the same audiobook:
 - Windows drive roots normalize to `C:/` (`normalizeGuardPath`), never `C:.` (the drive's current directory).
 - `media_dir` resolution shared via `src/lib/utils/media-dir.ts` (`media_dir` → `MEDIA_DIR` → `/media/audiobooks`).
 - Multi-library: each shelf's media folder (`audiobookshelf.shelves[].mediaPath`) counts as a media folder like `media_dir` in rules b/c, the request delete, hard links and the delivered-request link (`shelfMediaDirs`). An unreadable shelves setting refuses every delete.
+- Multi-library imports: audiobook and ebook go to the current media folder of the book's shelf (`importShelfOf`, `src/lib/services/request-shelf.ts`); without a shelf to `media_dir`.
+- A client's name with a trailing space or dot that the filesystem dropped is found by `resolveExistingPath` (`src/lib/utils/resolve-existing-path.ts`), for the import and for the cleanup of the download after it.
 
 ### Download cleanup in a category RMAB did not create
 **Code:** `src/lib/processors/shared-category-cleanup.ts`

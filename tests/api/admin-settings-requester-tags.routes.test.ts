@@ -11,7 +11,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPrismaMock } from '../helpers/prisma';
 
 const prismaMock = createPrismaMock();
-const configServiceMock = vi.hoisted(() => ({ get: vi.fn(), setMany: vi.fn(), clearCache: vi.fn() }));
+const configServiceMock = vi.hoisted(() => ({ get: vi.fn(), setManyAtomic: vi.fn(), clearCache: vi.fn() }));
 const jobQueueMock = vi.hoisted(() => ({ addBackfillRequesterTagsJob: vi.fn() }));
 
 vi.mock('@/lib/db', () => ({ prisma: prismaMock }));
@@ -40,7 +40,7 @@ async function putAbs(body: Record<string, unknown>) {
   return { status: response.status, body: await response.json() };
 }
 
-const savedTagKey = () => configServiceMock.setMany.mock.calls[0][0].find((u: { key: string }) => u.key === 'audiobookshelf.tag_requester');
+const savedTagKey = () => configServiceMock.setManyAtomic.mock.calls[0][0].find((u: { key: string }) => u.key === 'audiobookshelf.tag_requester');
 
 describe('settings GET: requester tags (#232)', () => {
   beforeEach(() => {
@@ -89,7 +89,7 @@ describe('settings GET: requester tags (#232)', () => {
 describe('ABS settings PUT: requester tags (#232)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    configServiceMock.setMany.mockResolvedValue(undefined);
+    configServiceMock.setManyAtomic.mockResolvedValue(undefined);
     jobQueueMock.addBackfillRequesterTagsJob.mockResolvedValue('job-1');
   });
 
@@ -101,7 +101,7 @@ describe('ABS settings PUT: requester tags (#232)', () => {
     expect(res.status).toBe(200);
     expect(savedTagKey()).toEqual({ key: 'audiobookshelf.tag_requester', value: 'true' });
     expect(jobQueueMock.addBackfillRequesterTagsJob).toHaveBeenCalledTimes(1);
-    expect(configServiceMock.setMany.mock.invocationCallOrder[0]).toBeLessThan(jobQueueMock.addBackfillRequesterTagsJob.mock.invocationCallOrder[0]);
+    expect(configServiceMock.setManyAtomic.mock.invocationCallOrder[0]).toBeLessThan(jobQueueMock.addBackfillRequesterTagsJob.mock.invocationCallOrder[0]);
   });
 
   it('absent key counts as off: on queues the backfill', async () => {

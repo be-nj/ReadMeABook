@@ -23,7 +23,7 @@ Manages application configuration with secure storage, encryption for sensitive 
 
 ## Atomic Writes
 
-- `setManyAtomic(updates)`: all upserts in one `prisma.$transaction` (all or nothing); used by the OIDC settings save. `setMany` writes one by one
+- `setManyAtomic(updates)`: all upserts in one `prisma.$transaction` (all or nothing); used by the OIDC and Audiobookshelf settings saves. `setMany` writes one by one
 
 ## Credential Migration (`src/lib/services/credential-migration.service.ts`)
 
@@ -59,6 +59,13 @@ paths.audiobook_path_template
 automation.check_interval_seconds
 system.setup_completed
 ```
+
+## Audiobookshelf Libraries (multi-library)
+
+- `audiobookshelf.shelves`: JSON array, the source of truth: `{ libraryId, regions[], region, language, audience, mediaPath, isPrimary }` (`region` = `regions[0]`, the home store)
+- `audiobookshelf.library_ids` (JSON array) and `audiobookshelf.library_id` (primary): mirrors written with it
+- Without stored shelves `getShelves()` derives one adult shelf per legacy id (`library_ids`, else `library_id`) from `audible.region` and `media_dir`. `[]` unless the backend is Audiobookshelf
+- Read and checked in `src/lib/utils/shelf-config.ts`; rules in [settings-pages.md](../../settings-pages.md#audiobookshelf-libraries-shelves)
 
 ## Service API
 

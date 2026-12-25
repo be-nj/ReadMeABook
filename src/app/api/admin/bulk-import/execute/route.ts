@@ -21,12 +21,11 @@ import { BULK_IMPORT_REFUSAL } from '@/lib/constants/bulk-import';
 import { asinShaped } from '@/lib/utils/asin';
 import { getImportBlock, resolveBookByAsin, type ResolvedBook } from '@/lib/utils/bulk-import-checks';
 import { lookUpBookDetails } from '@/lib/services/request-book-details';
-import { resolveShelfForSavedBook } from '@/lib/services/request-shelf';
+import { resolveShelfForSavedBook, shelfColumns } from '@/lib/services/request-shelf';
+import { getImportRoots, isInImportRoots, normalizeImportPath } from '@/lib/utils/import-roots';
 import { readJsonBody, BULK_IMPORT_JSON_BODY_LIMIT_BYTES } from '@/lib/utils/request-body';
 
 const logger = RMABLogger.create('API.Admin.BulkImport.Execute');
-
-const BOOKDROP_PATH = '/bookdrop';
 
 /** Statuses a bulk import recycles (a status in IMPORT_BLOCKING_STATUSES refuses the row). */
 const RECYCLABLE_STATUSES = ['failed', 'warn', 'cancelled', 'denied'];
@@ -70,7 +69,6 @@ export async function POST(request: NextRequest) {
   return requireAuth(request, async (req: AuthenticatedRequest) => {
     return requireAdmin(req, async () => {
       try {
-        const pathModule = await import('path');
         const fs = await import('fs/promises');
 
         const bodyResult = await readJsonBody(request, { maxBytes: BULK_IMPORT_JSON_BODY_LIMIT_BYTES });
@@ -85,27 +83,7 @@ export async function POST(request: NextRequest) {
           );
         }
 
-        // Load allowed roots
-        const [downloadDirConfig, mediaDirConfig] = await Promise.all([
-          prisma.configuration.findUnique({ where: { key: 'download_dir' } }),
-          prisma.configuration.findUnique({ where: { key: 'media_dir' } }),
-        ]);
-
-        const allowedRoots: string[] = [];
-        if (downloadDirConfig?.value) {
-          allowedRoots.push(pathModule.resolve(downloadDirConfig.value).replace(/\\/g, '/'));
-        }
-        if (mediaDirConfig?.value) {
-          allowedRoots.push(pathModule.resolve(mediaDirConfig.value).replace(/\\/g, '/'));
-        }
-        try {
-          const bookdropStat = await fs.stat(BOOKDROP_PATH);
-          if (bookdropStat.isDirectory()) {
-            allowedRoots.push(pathModule.resolve(BOOKDROP_PATH).replace(/\\/g, '/'));
-          }
-        } catch {
-          /* not mounted */
-        }
+        const roots = await getImportRoots();
 
         const userId = req.user!.id;
         const jobQueue = getJobQueueService();
@@ -135,10 +113,8 @@ export async function POST(request: NextRequest) {
 
           try {
             // Validate path
-            const normalizedPath = pathModule.resolve(folderPath).replace(/\\/g, '/');
-            const isAllowed = allowedRoots.some(
-              (root) => normalizedPath === root || normalizedPath.startsWith(root + '/')
-            );
+            const normalizedPath = normalizeImportPath(folderPath);
+            const isAllowed = isInImportRoots(normalizedPath, roots);
 
             if (!isAllowed) {
               results.push({ folderPath, asin, success: false, error: 'Path outside allowed directories' });
@@ -193,6 +169,21 @@ export async function POST(request: NextRequest) {
 
             const audiobookId = book.audiobookId
               ?? (await prisma.audiobook.create({ data: { ...book.newRecord!, status: 'pending' } })).id;
+
+            // Target shelf (multi-library): the organize step imports into its folder and scans its library.
+            // Looked up before a request is touched, so an interrupted lookup leaves none in `processing`
+            const routed = book;
+            const shelf = await resolveShelfForSavedBook({
+              asin,
+              title: book.match.title,
+              saved: book.savedShelf,
+              folderPath: normalizedPath,
+              details: async () => routed.routing ?? lookUpBookDetails(asin, { fillSeries: false }),
+            });
+            if (shelf.ok && shelf.needsChoice) {
+              results.push({ folderPath, asin, success: false, error: BULK_IMPORT_REFUSAL.noLibrary });
+              continue;
+            }
 
             // Just before the write: an active request on ANY audiobooks row with this ASIN
             // (audible_asin is not unique, so another user's request may sit on another row)
@@ -282,33 +273,29 @@ export async function POST(request: NextRequest) {
               requestId = newReq.id;
             }
 
-            // Target shelf (multi-library): the organize step imports into its folder and scans its library
-            const routed = book;
-            const shelf = await resolveShelfForSavedBook({
-              asin,
-              title: book.match.title,
-              saved: book.savedShelf,
-              folderPath: normalizedPath,
-              details: async () => routed.routing ?? lookUpBookDetails(asin, { fillSeries: false }),
-            });
-            if (shelf.ok && (shelf.shelfMediaPath || shelf.shelfLibraryId)) {
-              await prisma.audiobook.update({
-                where: { id: audiobookId },
-                data: { shelfMediaPath: shelf.shelfMediaPath, shelfLibraryId: shelf.shelfLibraryId },
-              });
-            }
+            try {
+              const target = shelf.ok ? shelfColumns(shelf) : {};
+              if ('shelfLibraryId' in target) await prisma.audiobook.update({ where: { id: audiobookId }, data: target });
 
-            // Queue organize_files job (pass specific files if scanner provided them)
-            await jobQueue.addOrganizeJob(
-              requestId,
-              audiobookId,
-              normalizedPath,
-              undefined,
-              false,
-              itemAudioFiles && itemAudioFiles.length > 0 ? itemAudioFiles : undefined,
-              undefined,
-              { priority: BACKGROUND_IMPORT_PRIORITY } // a user's own import is taken before a batch
-            );
+              // Queue organize_files job (pass specific files if scanner provided them)
+              await jobQueue.addOrganizeJob(
+                requestId,
+                audiobookId,
+                normalizedPath,
+                undefined,
+                false,
+                itemAudioFiles && itemAudioFiles.length > 0 ? itemAudioFiles : undefined,
+                undefined,
+                { priority: BACKGROUND_IMPORT_PRIORITY } // a user's own import is taken before a batch
+              );
+            } catch (queueError) {
+              // Nothing imports it: leave the request retryable, not `processing`
+              await prisma.request.updateMany({
+                where: { id: requestId, status: 'processing' },
+                data: { status: 'failed', errorMessage: 'Import could not be queued; import the folder again' },
+              }).catch(() => undefined);
+              throw queueError;
+            }
 
             results.push({ folderPath, asin, success: true, requestId });
             logger.info(`Bulk import queued: asin=${asin}, path=${normalizedPath}, request=${requestId}`);

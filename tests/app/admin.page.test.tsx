@@ -185,6 +185,40 @@ describe('AdminDashboard', () => {
     expect(mutateMock).toHaveBeenCalledWith('/api/admin/metrics');
   });
 
+  it('a request no library matches is approved with the library picked on its card, forced after a refusal', async () => {
+    const healthy = { totalRequests: 1, activeDownloads: 0, completedLast30Days: 0, failedLast30Days: 0, totalUsers: 1, systemHealth: { status: 'healthy', issues: [] } };
+    swrState.set('/api/admin/metrics', { data: healthy });
+    swrState.set('/api/admin/downloads/active', { data: { downloads: [] } });
+    swrState.set('/api/admin/requests?page=1&pageSize=25&search=&status=all&type=all&userId=&sortBy=createdAt&sortOrder=desc', {
+      data: { requests: [], total: 0, page: 1, pageSize: 25, totalPages: 0 },
+    });
+    swrState.set('/api/admin/users', { data: { users: [] } });
+    swrState.set('/api/admin/settings', { data: { ebook: { enabled: false } } });
+    swrState.set('/api/shelves', { data: { shelves: [{ libraryId: 'en-lib', label: 'English' }, { libraryId: 'kids-lib', label: 'Kids' }] } });
+    swrState.set('/api/admin/requests/pending-approval', {
+      data: { requests: [{
+        id: 'pending-1', createdAt: new Date().toISOString(), needsShelf: true,
+        audiobook: { title: 'Livre', author: 'Author', coverArtUrl: null }, user: { id: 'u1', plexUsername: 'User', avatarUrl: null },
+      }] },
+    });
+    render(<AdminDashboard />);
+    const approve = async (error?: Error) => {
+      if (error) fetchJSONMock.mockRejectedValueOnce(error);
+      else fetchJSONMock.mockResolvedValueOnce({ success: true });
+      const before = fetchJSONMock.mock.calls.length;
+      fireEvent.click(await screen.findByRole('button', { name: 'Approve' }));
+      await waitFor(() => expect(fetchJSONMock.mock.calls.length).toBe(before + 1));
+      return JSON.parse(fetchJSONMock.mock.calls[before][1].body);
+    };
+
+    fireEvent.change(await screen.findByLabelText('Library for Livre'), { target: { value: 'kids-lib' } });
+    const refusal = Object.assign(new Error('The audience of this book is unknown'), { code: 'UnsafeAudienceOverride' });
+    expect(await approve(refusal)).toEqual({ action: 'approve', shelfLibraryId: 'kids-lib' });
+
+    fireEvent.click(await screen.findByLabelText('File it there anyway'));
+    expect(await approve()).toEqual({ action: 'approve', shelfLibraryId: 'kids-lib', forceShelfOverride: true });
+  });
+
   it('shows an error message when dashboard data fails to load', async () => {
     swrState.set('/api/admin/metrics', { error: new Error('Metrics unavailable') });
 

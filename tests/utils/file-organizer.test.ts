@@ -6,6 +6,7 @@
 import path from 'path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { FileOrganizer, getFileOrganizer } from '@/lib/utils/file-organizer';
+import { resolveExistingPath } from '@/lib/utils/resolve-existing-path';
 
 const fsMock = vi.hoisted(() => ({
   access: vi.fn(),
@@ -916,7 +917,7 @@ describe('file organizer', () => {
     it('returns the path unchanged when it exists', async () => {
       const organizer = new FileOrganizer('/media', '/tmp');
       fsMock.stat.mockResolvedValueOnce({ isFile: () => false });
-      const r = await (organizer as any).resolveExistingPath('/data/download/bittorrent/Book');
+      const r = await resolveExistingPath('/data/download/bittorrent/Book');
       expect(r).toBe('/data/download/bittorrent/Book');
     });
 
@@ -926,7 +927,7 @@ describe('file organizer', () => {
       fsMock.stat
         .mockRejectedValueOnce(ENOENT)
         .mockResolvedValueOnce({ isFile: () => false });
-      const r = await (organizer as any).resolveExistingPath('/data/download/bittorrent/My Sister, the Serial Killer ');
+      const r = await resolveExistingPath('/data/download/bittorrent/My Sister, the Serial Killer ');
       expect(r).toBe('/data/download/bittorrent/My Sister, the Serial Killer');
     });
 
@@ -935,7 +936,7 @@ describe('file organizer', () => {
       // reported path ENOENT, trimmed also ENOENT, then readdir sibling match
       fsMock.stat.mockRejectedValueOnce(ENOENT).mockRejectedValueOnce(ENOENT);
       fsMock.readdir.mockResolvedValueOnce(['Other Book', 'My Sister, the Serial Killer']);
-      const r = await (organizer as any).resolveExistingPath('/data/download/bittorrent/My Sister, the Serial Killer ');
+      const r = await resolveExistingPath('/data/download/bittorrent/My Sister, the Serial Killer ');
       expect(r).toBe(path.join('/data/download/bittorrent', 'My Sister, the Serial Killer'));
     });
 
@@ -944,7 +945,7 @@ describe('file organizer', () => {
       fsMock.stat.mockRejectedValueOnce(ENOENT).mockRejectedValueOnce(ENOENT);
       fsMock.readdir.mockResolvedValueOnce(['Unrelated']);
       const original = '/data/download/bittorrent/Missing Book ';
-      const r = await (organizer as any).resolveExistingPath(original);
+      const r = await resolveExistingPath(original);
       expect(r).toBe(original);
     });
   });

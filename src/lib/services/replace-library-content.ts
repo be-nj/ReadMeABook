@@ -6,6 +6,7 @@
 import { prisma } from '@/lib/db';
 import { RMABLogger } from '@/lib/utils/logger';
 import { getConfigService } from './config.service';
+import { ownLibraryRecords } from './library-records';
 import { deleteBackendItem, deleteLibraryRecords, removeAudiobookFolder } from './request-delete-files';
 
 const logger = RMABLogger.create('ReportedIssue');
@@ -119,17 +120,11 @@ async function deleteFromLibrary(audiobook: ReplaceBook): Promise<string | null>
     }
   }
 
-  // Delete plex_library records by ASIN
+  // Delete its plex_library records (a copy in another shelf's library keeps its record)
   if (audiobook.audibleAsin) {
     try {
-      const result = await prisma.plexLibrary.deleteMany({
-        where: {
-          OR: [
-            { asin: audiobook.audibleAsin },
-            { plexGuid: { contains: audiobook.audibleAsin } },
-          ],
-        },
-      });
+      const records = await ownLibraryRecords(audiobook);
+      const result = await prisma.plexLibrary.deleteMany({ where: records! });
       if (result.count > 0) {
         logger.info(`Deleted ${result.count} plex_library record(s) by ASIN "${audiobook.audibleAsin}"`);
       }

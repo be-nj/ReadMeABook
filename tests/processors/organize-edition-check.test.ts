@@ -28,7 +28,7 @@ vi.mock('@/lib/utils/audio-duration', () => ({
   probeStreamDurationMs: async (file: string) => { probes.packetCalls++; return probes.packets[file.split('/').pop()!] * 60_000; },
 }));
 
-const { findEditionMismatch, holdForEdition, isWithinTolerance, otherAsinInNames } = await import('@/lib/processors/organize-edition-check');
+const { findEditionMismatch, findRuntimeWarning, holdForEdition, isEditionAccepted, isWithinTolerance, otherAsinInNames } = await import('@/lib/processors/organize-edition-check');
 const { isHeldForEdition } = await import('@/lib/constants/edition-check');
 
 const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() } as unknown as RMABLogger;
@@ -100,6 +100,23 @@ describe('findEditionMismatch', () => {
   });
 });
 
+describe('findRuntimeWarning (manual import)', () => {
+  it('measures the chosen files only, and names both running times', async () => {
+    const folder = download({ 'CD1/01.m4b': 300, 'CD1/02.m4b': 310 });
+    expect(await findRuntimeWarning(folder, ['CD1/01.m4b', 'CD1/02.m4b'], ASIN, lists(600), logger)).toBeNull();
+    const warning = await findRuntimeWarning(folder, ['CD1/01.m4b'], ASIN, lists(600), logger);
+    expect(warning).toContain('run 5 h 0 min');
+    expect(warning).toContain('Audible lists 10 h 0 min');
+    expect(warning).toContain('still being copied');
+  });
+
+  it('no names = the whole folder; nothing listed = no warning', async () => {
+    const folder = download({ 'a.m4b': 600 });
+    expect(await findRuntimeWarning(folder, [], ASIN, lists(900), logger)).toContain('10 h 0 min');
+    expect(await findRuntimeWarning(folder, [], ASIN, lists(undefined), logger)).toBeNull();
+  });
+});
+
 describe('tolerance and names', () => {
   it('allows 5 percent, and at least 5 minutes for short books', () => {
     expect(isWithinTolerance(1262 * 1.049, 1262)).toBe(true);
@@ -118,14 +135,25 @@ describe('holdForEdition', () => {
   it('fails the request with the reason and notifies once', async () => {
     prismaMock.request.updateMany.mockResolvedValue({ count: 1 });
     prismaMock.request.findUnique.mockResolvedValue({ id: 'req-1', audiobook: { title: 'Book', author: 'Author' }, user: { plexUsername: 'u' } });
-    expect(await holdForEdition('req-1', 'Held before import: x', logger)).toMatchObject({ success: false });
+    expect(await holdForEdition('req-1', 'dh-1', 'Held before import: x', logger)).toMatchObject({ success: false });
     expect(prismaMock.request.updateMany).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ status: 'failed', errorMessage: 'Held before import: x' }) }));
     expect(jobQueueMock.addNotificationJob).toHaveBeenCalledTimes(1);
+    expect(prismaMock.downloadHistory.updateMany.mock.calls.concat(prismaMock.downloadHistory.update.mock.calls)).toEqual([[expect.objectContaining({ where: expect.objectContaining({ id: 'dh-1' }), data: expect.objectContaining({ editionHeld: true }) })]]);
   });
 
   it('leaves a request cancelled meanwhile alone', async () => {
     prismaMock.request.updateMany.mockResolvedValue({ count: 0 });
-    await holdForEdition('req-1', 'Held before import: x', logger);
+    await holdForEdition('req-1', 'dh-1', 'Held before import: x', logger);
     expect(jobQueueMock.addNotificationJob).not.toHaveBeenCalled();
+  });
+});
+
+describe('isEditionAccepted', () => {
+  it('is what Import Anyway stored on the download', async () => {
+    prismaMock.downloadHistory.findUnique.mockResolvedValueOnce({ editionAccepted: true }).mockResolvedValueOnce({ editionAccepted: false }).mockResolvedValueOnce(null);
+    expect(await isEditionAccepted('dh-1')).toBe(true);
+    expect(await isEditionAccepted('dh-1')).toBe(false);
+    expect(await isEditionAccepted('dh-gone')).toBe(false);
+    expect(await isEditionAccepted(undefined)).toBe(false);
   });
 });

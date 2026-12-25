@@ -17,8 +17,8 @@ import { groupIndexersByCategories, getGroupDescription } from '@/lib/utils/inde
 import { addGroupSearch, logSearchSummary, newSearchStats, recordFailure, recordRunFailure, searchFailureSummary, type SearchStats } from '@/lib/utils/indexer-search-failures';
 import { RMABLogger } from '@/lib/utils/logger';
 import { stripProwlarrKeyFromResults } from '@/lib/services/download-selection-guard';
-import { getLanguageForRegion } from '@/lib/constants/language-config';
-import type { AudibleRegion } from '@/lib/types/audible';
+import type { LanguageConfig } from '@/lib/constants/language-config';
+import { getBookLanguageConfig } from '@/lib/services/book-search-context';
 import {
   searchByAsin,
   searchByTitle,
@@ -175,9 +175,11 @@ export async function POST(
         const format = preferredFormat || 'epub';
         const annasBaseUrl = baseUrl || 'https://annas-archive.gl';
 
-        // Get language code from Audible region config
-        const region = await configService.getAudibleRegion() as AudibleRegion;
-        const langConfig = getLanguageForRegion(region);
+        // Search language: the book's own shelf or store
+        const langConfig = await getBookLanguageConfig({
+          asin: requestRecord.audiobook.audibleAsin,
+          shelfLibraryId: requestRecord.audiobook.shelfLibraryId,
+        });
         const languageCode = langConfig.annasArchiveLang;
 
         if (!isAnnasArchiveEnabled && !isIndexerSearchEnabled) {
@@ -221,6 +223,7 @@ export async function POST(
               audiobook.author,
               format,
               Boolean(customTitle),
+              langConfig,
               indexerSearchStats
             ).catch((err) => {
               logger.error(`Indexer search failed: ${err.message}`);
@@ -362,6 +365,7 @@ async function searchIndexersForInteractive(
   author: string,
   preferredFormat: string,
   exactTitle: boolean, // a custom title: sent as given, no fallback queries (#316)
+  langConfig: LanguageConfig,
   searchStats: SearchStats
 ): Promise<EbookSearchResult[]> {
   const configService = getConfigService();
@@ -429,10 +433,6 @@ async function searchIndexersForInteractive(
     return [];
   }
 
-  // Get language-specific stop words for ranking
-  const rankRegion = await configService.getAudibleRegion() as AudibleRegion;
-  const rankLangConfig = getLanguageForRegion(rankRegion);
-
   // Rank results with ebook scoring
   // Use requireAuthor=false for interactive mode (let user decide)
   const rankedResults = rankEbookTorrents(allResults, {
@@ -444,8 +444,8 @@ async function searchIndexersForInteractive(
     flagConfigs,
     requireAuthor: false,
     enforceSizeCap: false, // List oversized ebooks; the user decides (#323)
-    stopWords: rankLangConfig.stopWords,
-    characterReplacements: rankLangConfig.characterReplacements,
+    stopWords: langConfig.stopWords,
+    characterReplacements: langConfig.characterReplacements,
   });
 
   // Log ranking debug info (same format as search-ebook.processor.ts)

@@ -56,10 +56,27 @@ describe('resolveShelfForSavedBook', () => {
     expect(await resolveShelfForSavedBook({ ...book, shelfOverride: 'kids-lib', force: true })).toMatchObject({ ok: true, shelfLibraryId: 'kids-lib' });
   });
 
-  it('no shelves, unreadable shelves or a failed lookup never fail the import', async () => {
+  it('several shelves and none matching: the library has to be chosen', async () => {
+    const choose = { ok: true, shelfMediaPath: null, shelfLibraryId: null, needsChoice: true };
+    expect(await resolveShelfForSavedBook({ ...book, details: async () => { throw new Error('offline'); } })).toEqual(choose);
+    expect(await resolveShelfForSavedBook({ ...book, details: async () => ({ language: 'french', genres: [] }) })).toEqual(choose);
+    getShelvesMock.mockResolvedValue([SHELVES[0], SHELVES[2]]); // German: only a younger shelf
+    expect(await resolveShelfForSavedBook(book)).toEqual(choose);
+  });
+
+  it('a single shelf never asks: the book goes on as before', async () => {
+    getShelvesMock.mockResolvedValue([SHELVES[0]]);
+    expect(await resolveShelfForSavedBook(book)).toEqual({ ok: true, shelfMediaPath: null, shelfLibraryId: null });
+  });
+
+  it('an unknown audience needs a force for a kids shelf, and the message says it is unknown', async () => {
+    const unknown = { ...book, details: async () => null, shelfOverride: 'kids-lib' };
+    expect(await resolveShelfForSavedBook(unknown)).toMatchObject({ ok: false, reason: 'unsafe_audience_override', message: expect.stringContaining('unknown') });
+    expect(await resolveShelfForSavedBook({ ...unknown, force: true })).toMatchObject({ ok: true, shelfLibraryId: 'kids-lib' });
+  });
+
+  it('no shelves or unreadable shelves never fail the import', async () => {
     const unrouted = { ok: true, shelfMediaPath: null, shelfLibraryId: null };
-    const details = async () => { throw new Error('offline'); };
-    expect(await resolveShelfForSavedBook({ ...book, details })).toEqual(unrouted);
     getShelvesMock.mockResolvedValue([]);
     expect(await resolveShelfForSavedBook(book)).toEqual(unrouted);
     getShelvesMock.mockRejectedValue(new Error('db down'));

@@ -103,7 +103,7 @@ export const API_TOKEN_ENDPOINT_DOCS: readonly EndpointDoc[] = [
     path: '/api/audiobooks/search',
     title: 'Search audiobooks',
     description:
-      'Search Audible for audiobooks by keywords, with optional title, author and narrator filters. Query params: `q` (keywords), `title`, `author`, `narrator` (filters applied by Audible, each at most 200 characters; at least one of these four is required, blank counts as absent), `page` (optional). Returns enriched results including per-user request and library availability status. While the admin language filter is on, each page also carries `hiddenCount` (results in other languages left out) and `filterLanguage`, and a page can be empty with `hasMore: true`: keep paging while `hasMore` is true.',
+      'Search Audible for audiobooks by keywords, with optional title, author and narrator filters. Query params: `q` (keywords), `title`, `author`, `narrator` (filters applied by Audible, each at most 200 characters; at least one of these four is required, blank counts as absent), `page` (optional), `shelf` (a library id: searches all Audible stores of that library) or `region` (one store, e.g. `de`; wins over `shelf`). Without either, an install with several libraries searches only the primary library\'s stores. The response names the searched `regions` and `shelf`, and each result its `region`: send that back as `audiobook.region` when requesting it. Returns enriched results including per-user request and library availability status. While the admin language filter is on, each page also carries `hiddenCount` (results in other languages left out) and `filterLanguage`, and a page can be empty with `hasMore: true`: keep paging while `hasMore` is true.',
     requiresAdmin: false,
   },
   {
@@ -119,7 +119,7 @@ export const API_TOKEN_ENDPOINT_DOCS: readonly EndpointDoc[] = [
     path: '/api/requests',
     title: 'Create request',
     description:
-      'Create a new audiobook request on behalf of the token owner. Body: `{ "audiobook": { "asin", "title", "author", "narrator?", "description?", "coverArtUrl?" } }`. Follows the user\'s normal auto-approve rules. While Audiobookshelf requester tags are on, a book already in the library becomes an access request (no download); approving it adds the owner\'s tag. Returns named error codes (`already_available`, `access_unavailable`, `being_processed`, `duplicate`, `ignored`, `user_not_found`) on rejection.',
+      'Create a new audiobook request on behalf of the token owner. Body: `{ "audiobook": { "asin", "title", "author", "narrator?", "description?", "coverArtUrl?", "region?" }, "shelfLibraryId?", "forceShelfOverride?" }`. `region` is the Audible store the search result came from; `shelfLibraryId` picks the target library instead of the automatic choice; `forceShelfOverride` (admins only) allows a library for a younger audience than the book, otherwise refused with `unsafe_audience_override`. Follows the user\'s normal auto-approve rules. While Audiobookshelf requester tags are on, a book already in the library becomes an access request (no download); approving it adds the owner\'s tag. Returns named error codes (`already_available`, `access_unavailable`, `being_processed`, `duplicate`, `ignored`, `user_not_found`, `unsafe_audience_override`) on rejection.',
     requiresAdmin: false,
     isWrite: true,
   },
@@ -169,7 +169,7 @@ export const API_TOKEN_ENDPOINT_DOCS: readonly EndpointDoc[] = [
     path: '/api/admin/requests/:id/approve',
     title: 'Approve request',
     description:
-      'Approves a request waiting for approval. Opt-in: an admin turns on "Allow API tokens to approve requests" in Settings → API, then creates a token for their own account with "Can approve requests" ticked; that token must expire within 90 days. Body: `{ "action": "approve" }`. The request downloads the release its requester picked (when it still passes the usual checks) or starts an automatic search. Approve only: `action: "deny"` returns 403 (deny in the web UI or Discord), and a `selectedTorrent` in the body returns 400. A request that is not waiting for approval returns 400 `InvalidStatus`. List waiting requests with `GET /api/requests?status=awaiting_approval`.',
+      'Approves a request waiting for approval. Opt-in: an admin turns on "Allow API tokens to approve requests" in Settings → API, then creates a token for their own account with "Can approve requests" ticked; that token must expire within 90 days. Body: `{ "action": "approve", "shelfLibraryId?", "forceShelfOverride?" }`. With several libraries, a book none of them matches (`"needsShelf": true` in the web list) needs `shelfLibraryId`, otherwise 409 `ShelfRequired`; a library for a younger or unknown audience returns 409 `UnsafeAudienceOverride` unless `forceShelfOverride` is true. The request downloads the release its requester picked (when it still passes the usual checks) or starts an automatic search. Approve only: `action: "deny"` returns 403 (deny in the web UI or Discord), and a `selectedTorrent` in the body returns 400. A request that is not waiting for approval returns 400 `InvalidStatus`. List waiting requests with `GET /api/requests?status=awaiting_approval`.',
     requiresAdmin: true,
     isWrite: true,
     permission: 'approve_requests',

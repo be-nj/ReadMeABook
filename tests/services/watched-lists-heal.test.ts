@@ -86,15 +86,16 @@ describe('watched sync heals wrongly linked volumes before the owned check', () 
       { id: 'ws-1', userId: USER.id, seriesAsin: SERIES, seriesTitle: 'Die Tagebücher der Apothekerin', user: USER },
     ]);
     prismaMock.watchedAuthor.findMany.mockResolvedValue([]);
-    mockScrapeSeriesPage.mockResolvedValueOnce({ asin: SERIES, title: 'Series', bookCount: 3, books: vols(), hasMore: false, page: 1 });
+    mockScrapeSeriesPage.mockResolvedValueOnce({ asin: SERIES, title: 'Series', bookCount: 3, books: vols(), hasMore: false, page: 1, region: 'de' });
 
     const { processWatchedLists } = await import('@/lib/services/watched-lists.service');
     await processWatchedLists();
 
     expect(mockHeal).toHaveBeenCalledTimes(1);
-    expect(mockHeal).toHaveBeenCalledWith(expect.any(Array), SERIES);
+    expect(mockHeal).toHaveBeenCalledWith(expect.any(Array), SERIES, 'de');
     expect(order.indexOf('heal')).toBeLessThan(order.indexOf('owned-check'));
     expect(mockCreateRequestForUser.mock.calls.map((c) => c[1].asin)).toEqual([V2, V3]);
+    expect(mockCreateRequestForUser.mock.calls.map((c) => c[1].region)).toEqual(['de', 'de']);
   });
 
   it('watched author: requests vols 2 and 3', async () => {

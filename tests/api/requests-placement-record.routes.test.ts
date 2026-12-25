@@ -22,7 +22,7 @@ vi.mock('@/lib/db', () => ({ prisma: prismaMock }));
 vi.mock('@/lib/middleware/auth', () => ({ requireAuth: requireAuthMock, requireAdmin: requireAdminMock }));
 vi.mock('@/lib/services/request-creator.service', () => ({ createRequestForUser: createRequestForUserMock }));
 vi.mock('@/lib/services/job-queue.service', () => ({ getJobQueueService: () => jobQueueMock }));
-vi.mock('@/lib/services/config.service', () => ({ getConfigService: () => ({}) }));
+vi.mock('@/lib/services/config.service', () => ({ getConfigService: () => ({ getShelves: async () => [] }) }));
 vi.mock('@/lib/integrations/prowlarr-connection', () => ({
   getProwlarrConnection: async () => ({
     baseUrl: 'http://prowlarr:9696',
@@ -44,7 +44,7 @@ function row(overrides: Record<string, unknown> = {}) {
     status: 'downloaded',
     selectedTorrent: null,
     placedEbookFiles: PLACED,
-    audiobook: { id: 'ab-1', title: 'Book', author: 'Author', filePath: '/media/Author/Book' },
+    audiobook: { id: 'ab-1', title: 'Book', author: 'Author', filePath: '/media/Author/Book', shelfMediaPath: '/srv/shelf' },
     user: { id: 'user-1', plexUsername: 'user' },
     ...overrides,
   };
@@ -73,6 +73,7 @@ describe('GET /api/requests (on the API-token allowlist)', () => {
     expect(payload.requests).toHaveLength(1);
     expect(payload.requests[0].id).toBe('req-1');
     expect('placedEbookFiles' in payload.requests[0]).toBe(false);
+    expect(JSON.stringify(payload)).not.toContain('/srv/shelf');
     expect('filePath' in payload.requests[0].audiobook).toBe(false);
     expect(JSON.stringify(payload)).not.toContain('Book.epub');
   });
@@ -90,6 +91,7 @@ describe('other responses that return a request row', () => {
     expect(response.status).toBe(201);
     expect(payload.request.id).toBe('req-1');
     expect('placedEbookFiles' in payload.request).toBe(false);
+    expect(JSON.stringify(payload)).not.toContain('/srv/shelf');
   });
 
   it('GET /api/requests/[id] for an admin (full row)', async () => {
@@ -101,6 +103,7 @@ describe('other responses that return a request row', () => {
 
     expect(payload.request.id).toBe('req-1');
     expect('placedEbookFiles' in payload.request).toBe(false);
+    expect(JSON.stringify(payload)).not.toContain('/srv/shelf');
   });
 
   it('PATCH /api/requests/[id] (cancel)', async () => {
@@ -114,6 +117,7 @@ describe('other responses that return a request row', () => {
 
     expect(payload.request.status).toBe('cancelled');
     expect('placedEbookFiles' in payload.request).toBe(false);
+    expect(JSON.stringify(payload)).not.toContain('/srv/shelf');
   });
 
   it('GET /api/admin/requests/pending-approval', async () => {
@@ -125,13 +129,15 @@ describe('other responses that return a request row', () => {
 
     expect(payload.requests[0].id).toBe('req-1');
     expect('placedEbookFiles' in payload.requests[0]).toBe(false);
+    expect(JSON.stringify(payload)).not.toContain('/srv/shelf');
   });
 });
 
 describe('hidePlacementRecord / hideStoredPick (approve, manual-search, select-torrent, request-with-torrent, reported-issue replace)', () => {
-  it('hidePlacementRecord drops only the record', () => {
+  it('hidePlacementRecord drops only the record and the shelf folder', () => {
     const shown = JSON.parse(JSON.stringify(hidePlacementRecord(row())));
     expect('placedEbookFiles' in shown).toBe(false);
+    expect(JSON.stringify(shown)).not.toContain('/srv/shelf');
     expect(shown.audiobook.title).toBe('Book');
     expect(hidePlacementRecord(null)).toBeNull();
   });
@@ -139,6 +145,7 @@ describe('hidePlacementRecord / hideStoredPick (approve, manual-search, select-t
   it.each(['user', 'admin'])('hideStoredPick drops the record for a %s too', (role) => {
     const shown = JSON.parse(JSON.stringify(hideStoredPick(row({ selectedTorrent: { title: 'pick' } }), role)));
     expect('placedEbookFiles' in shown).toBe(false);
+    expect(JSON.stringify(shown)).not.toContain('/srv/shelf');
     expect('selectedTorrent' in shown).toBe(role === 'admin');
   });
 });

@@ -28,7 +28,7 @@ export default function SeriesDetailPage({
   const router = useRouter();
   const searchParams = useSearchParams()!;
   const fromSeriesTitle = searchParams.get('from');
-  const { series, hasMore, isLoading: seriesLoading, isLoadingMore, loadMore, filterLanguage, hiddenCount } = useSeriesDetail(asin);
+  const { series, hasMore, isLoading: seriesLoading, isLoadingMore, loadMore, filterLanguage, hiddenCount } = useSeriesDetail(asin, searchParams.get('region'));
   const { cardSize, setCardSize, squareCovers, setSquareCovers, hideAvailable, setHideAvailable } = usePreferences();
 
   const handleBack = useCallback(() => {
@@ -106,7 +106,7 @@ export default function SeriesDetailPage({
           {seriesLoading ? (
             <SimilarSeriesSkeleton squareCovers={squareCovers} />
           ) : series && series.similarSeries.length > 0 ? (
-            <SimilarSeriesRow series={series.similarSeries} currentSeriesTitle={series.title} squareCovers={squareCovers} />
+            <SimilarSeriesRow series={series.similarSeries} currentSeriesTitle={series.title} region={searchParams.get('region') ?? undefined} squareCovers={squareCovers} />
           ) : null}
 
           {/* Books Section */}

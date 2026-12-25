@@ -106,6 +106,11 @@ describe('Approve / Deny buttons', () => {
     expect(refreshMock).toHaveBeenCalledWith(ID);
   });
 
+  it('a request no library matches is approved on the web: the reply says so', async () => {
+    decideMock.mockResolvedValue({ ok: false, code: 'shelf_required', message: 'x' });
+    expect(lastText(await click('approve'))).toBe('No library matches this book. Nothing was changed; approve it in the RMAB web UI, where you can choose its library.');
+  });
+
   it('a click on a removed request says so and refreshes the message', async () => {
     decideMock.mockResolvedValue({ ok: false, code: 'not_found' });
     const step = await click('deny');

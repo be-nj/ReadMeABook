@@ -10,13 +10,14 @@ import { Header } from '@/components/layout/Header';
 import { AudiobookGrid } from '@/components/audiobooks/AudiobookGrid';
 import { LoadMoreBar } from '@/components/ui/LoadMoreBar';
 import { LanguageHiddenNote } from '@/components/ui/LanguageHiddenNote';
+import { MissingStoresNote } from '@/components/ui/MissingStoresNote';
+import { ShelfScopeSelect } from '@/components/ui/ShelfScopeSelect';
 import { useSearch, useShelves, Audiobook } from '@/lib/hooks/useAudiobooks';
 import { ProtectedRoute } from '@/components/auth/ProtectedRoute';
 import { SectionToolbar } from '@/components/ui/SectionToolbar';
 import { usePreferences } from '@/contexts/PreferencesContext';
 import { SearchFilterPanel } from '@/components/search/SearchFilterPanel';
 import { describeSearch, hasSearchFilters, readSearchFilters, type SearchFilters } from '@/lib/utils/search-filters';
-import { AUDIBLE_REGIONS } from '@/lib/types/audible';
 
 // Persisted search scope (shelf libraryId) in localStorage, exposed as an
 // external store so the server render ('' = default scope) and the client agree.
@@ -75,7 +76,7 @@ export default function SearchPage() {
   const filtered = hasSearchFilters(debouncedFilters);
   const searched = describeSearch(debouncedQuery, debouncedFilters);
 
-  const { results, totalResults, hasMore, isLoading, isLoadingMore, loadMore, filterLanguage, hiddenCount } = useSearch(debouncedQuery, debouncedFilters, { shelf: effectiveShelf });
+  const { results, totalResults, hasMore, isLoading, isLoadingMore, loadMore, filterLanguage, hiddenCount, failedRegions, isRetrying, retry } = useSearch(debouncedQuery, debouncedFilters, { shelf: effectiveShelf });
 
   // Filter out available titles when hideAvailable is enabled
   const filteredResults = useMemo(
@@ -176,26 +177,13 @@ export default function SearchPage() {
         </form>
 
         {/* Search scope: which shelf's Audible stores to search */}
-        {shelves.length > 1 && (
-          <div className="max-w-3xl mx-auto -mt-4 flex items-center justify-end gap-2 text-sm">
-            <label htmlFor="search-shelf" className="text-gray-500 dark:text-gray-400">
-              Shelf
-            </label>
-            <select
-              id="search-shelf"
-              value={effectiveShelf}
-              onChange={(e) => handleShelfChange(e.target.value)}
-              className="px-2 py-1 border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100"
-            >
-              <option value="">Default ({shelves.find((s) => s.isPrimary)?.label || shelves[0].label})</option>
-              {shelves.map((s) => (
-                <option key={s.libraryId} value={s.libraryId}>
-                  {s.label} ({s.regions.map((r) => AUDIBLE_REGIONS[r as keyof typeof AUDIBLE_REGIONS]?.name || r).join(', ')})
-                </option>
-              ))}
-            </select>
-          </div>
-        )}
+        <ShelfScopeSelect
+          id="search-shelf"
+          shelves={shelves}
+          value={effectiveShelf}
+          onChange={handleShelfChange}
+          className="max-w-3xl mx-auto -mt-4 justify-end"
+        />
 
         {/* Results */}
         {hasSearch ? (
@@ -226,6 +214,7 @@ export default function SearchPage() {
             </div>
 
             <LanguageHiddenNote hiddenCount={hiddenCount} />
+            <MissingStoresNote regions={failedRegions} isRetrying={isRetrying} onRetry={retry} />
 
             {/* Results Grid */}
             {!(awaitingMore && !isLoadingMore) && !allLoadedAvailable && (

@@ -6,7 +6,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth, AuthenticatedRequest } from '@/lib/middleware/auth';
 import { RMABLogger } from '@/lib/utils/logger';
-import { scrapeSeriesPage } from '@/lib/integrations/audible-series';
+import { findSeriesPage } from '@/lib/integrations/audible-series-store';
+import { asAudibleRegion } from '@/lib/utils/shelf-regions';
 import { enrichAudiobooksWithMatches } from '@/lib/utils/audiobook-matcher';
 import { deduplicateAndCollectGroups } from '@/lib/utils/deduplicate-audiobooks';
 import { editionsByCard } from '@/lib/utils/collapsed-card-editions';
@@ -18,8 +19,10 @@ import { LANGUAGE_DISPLAY_NAMES } from '@/lib/constants/language-config';
 const logger = RMABLogger.create('API.Series.Detail');
 
 /**
- * GET /api/series/{asin}
- * Fetch series detail: metadata + books (enriched with availability) + similar series
+ * GET /api/series/{asin}?page=1[&region=de]
+ * Fetch series detail: metadata + books (enriched with availability) + similar series.
+ * `region`: the Audible store the series ASIN came from; the response names the store that answered,
+ * and every book carries it.
  */
 export async function GET(
   request: NextRequest,
@@ -40,7 +43,7 @@ export async function GET(
 
       logger.info(`Fetching series detail: ${asin}, page ${page}`);
 
-      const detail = await scrapeSeriesPage(asin, page);
+      const detail = await findSeriesPage(asin, page, asAudibleRegion(request.nextUrl.searchParams.get('region')));
       if (!detail) {
         return NextResponse.json(
           { error: 'NotFound', message: 'Series not found' },
@@ -53,7 +56,7 @@ export async function GET(
       // (handles cases where source metadata diverges across paths or pages).
       // Volumes can share a title (#599): positions (filled when a label is missing) tell them
       // apart, and wrongly linked volumes are detached before dedup (the heal never throws).
-      const books = await detachVetoedAsins(detail.books, asin);
+      const books = await detachVetoedAsins(detail.books.map((book) => ({ ...book, region: detail.region })), asin, detail.region);
       const { books: dedupedBooks, groups } = deduplicateAndCollectGroups(books);
 
       if (groups.length > 0) {

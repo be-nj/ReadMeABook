@@ -144,7 +144,7 @@ describe('POST /api/admin/requests/[id]/approve (API token callers)', () => {
     expect(approvalDb.rows.get('req-1')).toMatchObject({ status: 'downloading', selectedTorrent: null });
     expect(jobQueueMock.addDownloadJob).toHaveBeenCalledWith('req-1', expect.any(Object), USER_PICK);
     expect(decideSpy.calls).toEqual([
-      { requestId: 'req-1', action: 'approve', adminId: 'admin-1', adminSelectedTorrent: undefined, via: 'api_token' },
+      { requestId: 'req-1', action: 'approve', adminId: 'admin-1', adminSelectedTorrent: undefined, shelf: {}, via: 'api_token' },
     ]);
   });
 

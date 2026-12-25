@@ -165,7 +165,7 @@ describe('InteractiveTorrentSearchModal', () => {
     );
 
     await waitFor(() => {
-      expect(searchByAudiobookMock).toHaveBeenCalledWith('Test Book', 'Test Author', 'ASIN-1', false);
+      expect(searchByAudiobookMock).toHaveBeenCalledWith('Test Book', 'Test Author', 'ASIN-1', false, undefined);
     });
 
     fireEvent.click(screen.getByRole('button', { name: 'Get' }));
@@ -218,7 +218,7 @@ describe('InteractiveTorrentSearchModal', () => {
     );
 
     await waitFor(() => {
-      expect(searchByAudiobookMock).toHaveBeenCalledWith('Original Title', 'Author', 'ASIN-2', false);
+      expect(searchByAudiobookMock).toHaveBeenCalledWith('Original Title', 'Author', 'ASIN-2', false, undefined);
     });
 
     const input = screen.getByPlaceholderText('Search title...');
@@ -226,7 +226,7 @@ describe('InteractiveTorrentSearchModal', () => {
     fireEvent.keyDown(input, { key: 'Enter', code: 'Enter' });
 
     await waitFor(() => {
-      expect(searchByAudiobookMock).toHaveBeenNthCalledWith(2, 'Custom Title', 'Author', 'ASIN-2', true);
+      expect(searchByAudiobookMock).toHaveBeenNthCalledWith(2, 'Custom Title', 'Author', 'ASIN-2', true, undefined);
     });
   });
 

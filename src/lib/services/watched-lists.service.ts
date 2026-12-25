@@ -10,9 +10,11 @@
 
 import { prisma } from '@/lib/db';
 import { AudibleAudiobook } from '@/lib/integrations/audible.service';
-import { scrapeSeriesPage } from '@/lib/integrations/audible-series';
+import { findSeriesPage } from '@/lib/integrations/audible-series-store';
+import type { AudibleRegion } from '@/lib/types/audible';
 import { createRequestForUser } from '@/lib/services/request-creator.service';
 import { getSiblingAsins } from '@/lib/services/works.service';
+import { ownedRows } from '@/lib/services/owned-libraries';
 import { booksForWatch, delay, healDedupeAndPersist, scanAuthorLegs } from '@/lib/services/watched-lists-releases';
 import { editionsByCard, isCardOwned, withEditionAsins, type CardEditions } from '@/lib/utils/collapsed-card-editions';
 import { RMABLogger } from '@/lib/utils/logger';
@@ -151,12 +153,14 @@ async function processSeriesForUsers(
   let rowsSeen = 0;
   let page = 1;
   let hasMore = true;
+  let store: AudibleRegion | undefined; // the store that lists the series, known after page 1
 
   while (hasMore && rowsSeen < MAX_BOOKS_PER_SERIES) {
-    const result = await scrapeSeriesPage(seriesAsin, page);
+    const result = await findSeriesPage(seriesAsin, page, store);
     const rows = result ? (result.rawCount ?? result.books.length) : 0;
     if (!result || rows === 0) break;
 
+    store = result.region;
     allBooks.push(...result.books);
     rowsSeen += rows;
     hasMore = result.hasMore;
@@ -185,7 +189,7 @@ async function processSeriesForUsers(
   }
 
   // Heal wrongly linked volumes, then deduplicate (dedup groups are persisted fire-and-forget)
-  const deduped = await healDedupeAndPersist(allBooks, { seriesAsin });
+  const deduped = await healDedupeAndPersist(allBooks, { seriesAsin, store });
 
   // For each user watching this series, create requests (new-only watches: released since their cutoff)
   for (const subscription of subscriptions) {
@@ -195,7 +199,8 @@ async function processSeriesForUsers(
       booksForWatch(deduped.books, subscription, `"${title}" for ${subscription.user.plexUsername}`, stats, log),
       editionsByCard(deduped.groups),
       log,
-      stats
+      stats,
+      store
     );
 
     await markSeriesChecked([subscription]);
@@ -314,7 +319,8 @@ async function createRequestsForUser(
   books: AudibleAudiobook[],
   editions: CardEditions,
   log: ReturnType<typeof RMABLogger.forJob> | ReturnType<typeof RMABLogger.create>,
-  stats: WatchedListsSyncStats
+  stats: WatchedListsSyncStats,
+  region?: AudibleRegion
 ): Promise<void> {
   // Filter to books that have an ASIN
   const booksWithAsin = books.filter(b => b.asin);
@@ -338,13 +344,14 @@ async function createRequestsForUser(
         narrator: book.narrator,
         description: book.description,
         coverArtUrl: book.coverArtUrl,
+        region,
       }, { automatic: true });
 
       if (result.success) {
         stats.requestsCreated++;
         log.info(`Auto-requested "${book.title}" by ${book.author} for ${username}`);
       } else {
-        // already_available, being_processed, duplicate, ignored, cancelled_by_user, retry_not_due, removed_from_library — all expected
+        // already_available, being_processed, duplicate, ignored, cancelled_by_user, held_for_edition, retry_not_due, removed_from_library — all expected
         stats.skippedExisting++;
       }
     } catch (error) {
@@ -360,10 +367,11 @@ async function createRequestsForUser(
  */
 async function getOwnedAsins(asins: string[]): Promise<Set<string>> {
   const owned = new Set<string>();
+  const inOwnedLibraries = await ownedRows();
 
   // Direct library lookup
   const libraryItems = await prisma.plexLibrary.findMany({
-    where: { asin: { in: asins } },
+    where: { asin: { in: asins }, ...inOwnedLibraries },
     select: { asin: true },
   });
   for (const item of libraryItems) {
@@ -381,7 +389,7 @@ async function getOwnedAsins(asins: string[]): Promise<Set<string>> {
 
       if (allSiblings.size > 0) {
         const siblingLibrary = await prisma.plexLibrary.findMany({
-          where: { asin: { in: [...allSiblings] } },
+          where: { asin: { in: [...allSiblings] }, ...inOwnedLibraries },
           select: { asin: true },
         });
 

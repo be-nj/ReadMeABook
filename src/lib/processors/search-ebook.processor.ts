@@ -16,11 +16,11 @@ import { buildEbookDownloadName } from '../utils/ebook-download-name';
 import { getProwlarrService } from '../integrations/prowlarr.service';
 import { EBOOK_MAX_SIZE_MB, rankEbookTorrents, RankedEbookTorrent } from '../utils/ranking-algorithm';
 import { groupIndexersByCategories, getGroupDescription } from '../utils/indexer-grouping';
-import { getLanguageForRegion } from '../constants/language-config';
+import type { LanguageConfig } from '../constants/language-config';
+import { getBookLanguageConfig } from '../services/book-search-context';
 import { SEARCH_JOB_REFUSED_STATUSES } from '../constants/request-statuses';
 import { filterBlockedResults } from '../utils/filter-blocked-results';
 import { addGroupSearch, logSearchSummary, newSearchStats, noResultsMessage, recordFailure, type SearchStats } from '../utils/indexer-search-failures';
-import type { AudibleRegion } from '../types/audible';
 
 // Import ebook scraper functions for Anna's Archive
 import {
@@ -60,7 +60,7 @@ export async function processSearchEbook(payload: SearchEbookPayload): Promise<a
     }
     const requestRecord = await prisma.request.findUnique({
       where: { id: requestId },
-      select: { customSearchTerms: true },
+      select: { customSearchTerms: true, audiobook: { select: { shelfLibraryId: true } } },
     });
 
     // Use custom search terms if set, otherwise use audiobook title
@@ -70,6 +70,9 @@ export async function processSearchEbook(payload: SearchEbookPayload): Promise<a
     if (requestRecord?.customSearchTerms) {
       logger.info(`Using custom search terms: "${effectiveSearchTitle}" (original: "${audiobook.title}")`);
     }
+
+    // Search language: the book's shelf, not the global Audible store
+    const langConfig = await getBookLanguageConfig({ asin: audiobook.asin, shelfLibraryId: requestRecord?.audiobook?.shelfLibraryId });
 
     // Get ebook configuration
     const configService = getConfigService();
@@ -88,7 +91,7 @@ export async function processSearchEbook(payload: SearchEbookPayload): Promise<a
     // ========== STEP 1: Try Anna's Archive (if enabled) ==========
     if (annasArchiveEnabled) {
       logger.info(`Searching Anna's Archive...`);
-      annasArchiveResult = await searchAnnasArchive(searchAudiobook, preferredFormat, logger);
+      annasArchiveResult = await searchAnnasArchive(searchAudiobook, preferredFormat, langConfig, logger);
 
       if (annasArchiveResult) {
         logger.info(`Found ebook via Anna's Archive (score: ${annasArchiveResult.score})`);
@@ -100,7 +103,7 @@ export async function processSearchEbook(payload: SearchEbookPayload): Promise<a
     // ========== STEP 2: Try Indexer Search (if enabled and no Anna's Archive result) ==========
     if (!annasArchiveResult && indexerSearchEnabled) {
       logger.info(`Searching indexers...`);
-      indexerResult = await searchIndexers(requestId, searchAudiobook, preferredFormat, logger, indexerSearchStats);
+      indexerResult = await searchIndexers(requestId, searchAudiobook, preferredFormat, langConfig, logger, indexerSearchStats);
 
       if (indexerResult) {
         logger.info(`Found ebook via indexer search (score: ${indexerResult.finalScore.toFixed(1)})`);
@@ -169,15 +172,13 @@ export async function processSearchEbook(payload: SearchEbookPayload): Promise<a
 async function searchAnnasArchive(
   audiobook: { title: string; author: string; asin?: string },
   preferredFormat: string,
+  langConfig: LanguageConfig,
   logger: RMABLogger
 ): Promise<EbookSearchResult | null> {
   const configService = getConfigService();
   const baseUrl = await configService.get('ebook_sidecar_base_url') || 'https://annas-archive.gl';
   const flaresolverrUrl = await configService.get('ebook_sidecar_flaresolverr_url') || undefined;
 
-  // Get language code from Audible region config
-  const region = await configService.getAudibleRegion() as AudibleRegion;
-  const langConfig = getLanguageForRegion(region);
   const languageCode = langConfig.annasArchiveLang;
 
   if (flaresolverrUrl) {
@@ -243,6 +244,7 @@ async function searchIndexers(
   requestId: string,
   audiobook: { title: string; author: string },
   preferredFormat: string,
+  langConfig: LanguageConfig,
   logger: RMABLogger,
   searchStats: SearchStats
 ): Promise<RankedEbookTorrent | null> {
@@ -345,10 +347,6 @@ async function searchIndexers(
     logger.info(`Will filter ${aboveThreshold.length} results > ${EBOOK_MAX_SIZE_MB} MB (too large for ebooks)`);
   }
 
-  // Get language-specific stop words for ranking
-  const ebookRegion = await configService.getAudibleRegion() as AudibleRegion;
-  const ebookLangConfig = getLanguageForRegion(ebookRegion);
-
   // Rank results with ebook-specific scoring
   // This filters out > EBOOK_MAX_SIZE_MB and uses inverted size scoring
   const rankedResults = rankEbookTorrents(nonBlockedResults, {
@@ -360,8 +358,8 @@ async function searchIndexers(
     flagConfigs,
     requireAuthor: true, // Automatic mode - prevent wrong authors
     enforceSizeCap: true, // Automatic mode - skip oversized ebooks (#323)
-    stopWords: ebookLangConfig.stopWords,
-    characterReplacements: ebookLangConfig.characterReplacements,
+    stopWords: langConfig.stopWords,
+    characterReplacements: langConfig.characterReplacements,
   });
 
   // Log filter results

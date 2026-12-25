@@ -17,7 +17,7 @@ const log = vi.hoisted(() => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), er
 vi.mock('@/lib/db', () => ({ prisma: prismaMock }));
 vi.mock('@/lib/utils/logger', () => ({ RMABLogger: { create: () => log } }));
 
-const { decideAutoReRequest, autoReRequestWaitDays } = await import('@/lib/services/auto-rerequest');
+const { decideAutoReRequest, autoReRequestWaitDays, heldForEditionSkip } = await import('@/lib/services/auto-rerequest');
 
 const DAY = 24 * 60 * 60 * 1000;
 const CREATED = new Date('2026-10-01T00:00:00Z');
@@ -63,6 +63,29 @@ describe('decideAutoReRequest', () => {
     });
     // The decision itself never logs at info: the caller does, once the request is created
     expect(log.info).not.toHaveBeenCalled();
+  });
+
+  it('never replaces a request whose finished download is held by the edition check', async () => {
+    const held = existing({ errorMessage: 'Held before import: the download runs 2 h 0 min', updatedAt: new Date(FAILED.getTime() - 400 * DAY) });
+    expect((await decideAutoReRequest(held, 'Book')).skip).toMatchObject({ success: false, reason: 'held_for_edition' });
+    const noLibrary = existing({ errorMessage: 'Library not set up any more: x', updatedAt: held.updatedAt });
+    expect((await decideAutoReRequest(noLibrary, 'Book')).skip).toMatchObject({ success: false, reason: 'held_for_edition' });
+    expect(prismaMock.blockedRelease.count).not.toHaveBeenCalled();
+  });
+
+  it("skips a book while any user's download of it is held", async () => {
+    prismaMock.request.findFirst.mockResolvedValueOnce({ id: 'req-other' }).mockResolvedValueOnce(null);
+    expect(await heldForEditionSkip('B00TEST409')).toMatchObject({ reason: 'held_for_edition' });
+    expect(prismaMock.request.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({
+        deletedAt: null,
+        OR: [
+          { status: 'failed', errorMessage: { startsWith: 'Held before import:' } },
+          { status: { in: ['failed', 'warn'] }, errorMessage: { startsWith: 'Library not set up any more:' } },
+        ],
+      }),
+    }));
+    expect(await heldForEditionSkip('B00TEST409')).toBeNull();
   });
 
   it('waits one day before the first automatic retry', async () => {

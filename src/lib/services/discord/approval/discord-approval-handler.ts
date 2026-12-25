@@ -37,6 +37,7 @@ export const APPROVAL_TEXT = {
   ...SHARED_TEXT,
   notAdmin: 'Only RMAB admins can approve or deny requests.',
   sourceUnavailable: 'The release source could not be reached. Nothing was changed; try again in a moment.',
+  shelfRequired: 'No library matches this book. Nothing was changed; approve it in the RMAB web UI, where you can choose its library.',
   denied: 'Denied.',
   accessGranted: 'Approved. The book was already in the library, so nothing was downloaded.',
   accessTagged: 'Access was granted in Audiobookshelf.',
@@ -59,6 +60,8 @@ export function approvalReplyText(result: ApprovalResult): string {
       return `This request is no longer waiting for approval. Status: ${statusLabel({ status: result.currentStatus, deletedAt: null })}.`;
     case 'source_unavailable':
       return APPROVAL_TEXT.sourceUnavailable;
+    case 'shelf_required':
+      return APPROVAL_TEXT.shelfRequired;
     default:
       return APPROVAL_TEXT.generic;
   }

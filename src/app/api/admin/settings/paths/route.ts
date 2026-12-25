@@ -8,8 +8,12 @@ import { requireAuth, requireAdmin, AuthenticatedRequest } from '@/lib/middlewar
 import { prisma } from '@/lib/db';
 import { getConfigService } from '@/lib/services/config.service';
 import { RMABLogger } from '@/lib/utils/logger';
+import { getMediaDir } from '@/lib/utils/media-dir';
+import { parseStoredShelves, sameFolder } from '@/lib/utils/shelf-config';
 import { readJsonBody } from '@/lib/utils/request-body';
 import { FILE_PLACEMENT_KEY, METADATA_OPF_KEY, isFilePlacement, isLinkPlacement, parseFilePlacement, placementConflict } from '@/lib/utils/library-placement';
+
+const SHELVES_KEY = 'audiobookshelf.shelves';
 
 const logger = RMABLogger.create('API.Admin.Settings.Paths');
 
@@ -67,6 +71,19 @@ export async function PUT(request: NextRequest) {
           );
         }
 
+        // The shelves' media folders (multi-library) follow the same rule. A shelf that files into the
+        // media directory moves with it
+        const oldMediaDir = await getMediaDir();
+        const shelves = parseStoredShelves((await prisma.configuration.findUnique({ where: { key: SHELVES_KEY } }))?.value);
+        const moves = !sameFolder(mediaDir, oldMediaDir);
+        const movedShelves = shelves.map((s) => (moves && s.mediaPath && sameFolder(s.mediaPath, oldMediaDir) ? { ...s, mediaPath: mediaDir } : s));
+        if (movedShelves.some((s) => s.mediaPath && sameFolder(s.mediaPath, downloadDir))) {
+          return NextResponse.json(
+            { error: 'The download directory must differ from every library\'s media output path' },
+            { status: 400 }
+          );
+        }
+
         // Validate octal permission strings (3-4 digits, each 0-7)
         const octalRegex = /^[0-7]{3,4}$/;
         if (fileChmod !== undefined && !octalRegex.test(fileChmod)) {
@@ -95,11 +112,19 @@ export async function PUT(request: NextRequest) {
           create: { key: 'download_dir', value: downloadDir },
         });
 
-        await prisma.configuration.upsert({
+        const saveMediaDir = prisma.configuration.upsert({
           where: { key: 'media_dir' },
           update: { value: mediaDir },
           create: { key: 'media_dir', value: mediaDir },
         });
+        if (movedShelves.some((s, i) => s.mediaPath !== shelves[i].mediaPath)) {
+          await prisma.$transaction([
+            saveMediaDir,
+            prisma.configuration.update({ where: { key: SHELVES_KEY }, data: { value: JSON.stringify(movedShelves) } }),
+          ]);
+        } else {
+          await saveMediaDir;
+        }
 
         // Update audiobook path template
         if (audiobookPathTemplate !== undefined) {
@@ -242,6 +267,7 @@ export async function PUT(request: NextRequest) {
         const configService = getConfigService();
         configService.clearCache('download_dir');
         configService.clearCache('media_dir');
+        configService.clearCache(SHELVES_KEY);
         configService.clearCache('audiobook_path_template');
         configService.clearCache('ebook_path_template');
         configService.clearCache('metadata_tagging_enabled');

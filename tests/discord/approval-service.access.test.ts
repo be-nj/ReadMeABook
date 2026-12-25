@@ -47,6 +47,7 @@ vi.mock('@/lib/services/discord/discord-runtime', () => ({
 vi.mock('@/lib/utils/audiobook-matcher', () => ({ findPlexMatch: findPlexMatchMock }));
 vi.mock('@/lib/services/config.service', () => ({
   getConfigService: () => ({
+    getShelves: async () => [],
     get: async (key: string) => {
       if (state.configFails) throw new Error('settings unavailable');
       return key === 'system.backend_mode' ? 'audiobookshelf' : null;

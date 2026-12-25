@@ -143,8 +143,8 @@ export async function fetchWithAuth(url: string, options: RequestInit = {}): Pro
   return response;
 }
 
-/** A failed fetchJSON request: the server's message, plus the HTTP status */
-export type FetchJSONError = Error & { status?: number };
+/** A failed fetchJSON request: the server's message, plus the HTTP status and error name */
+export type FetchJSONError = Error & { status?: number; code?: string };
 
 /**
  * Fetch JSON data with authentication
@@ -160,7 +160,7 @@ export async function fetchJSON<T = any>(url: string, options: RequestInit = {})
 
   if (!response.ok) {
     const error = await response.json().catch(() => ({ message: 'Request failed' }));
-    throw Object.assign(new Error(error.message || `HTTP ${response.status}`), { status: response.status }) as FetchJSONError;
+    throw Object.assign(new Error(error.message || `HTTP ${response.status}`), { status: response.status, code: error.error }) as FetchJSONError;
   }
 
   return response.json();

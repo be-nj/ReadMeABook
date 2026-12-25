@@ -9,7 +9,7 @@
 
 ## Consequences
 
-- A book whose `language` matches no Shelf has no safe home and is requestable only by manual Shelf selection (no cross-language fallback).
+- A book whose `language` matches no Shelf has no safe home and is requestable only by manual Shelf selection (no cross-language fallback); a request made without the dialog waits for an admin's choice.
 
 ## Amendment 2026-10-16: a Shelf owns a region *set*; search is scoped by Shelf
 

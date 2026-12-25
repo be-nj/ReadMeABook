@@ -6,6 +6,8 @@
  * user already has a failed/warn/cancelled request for the book, this decides
  * whether the automatic caller may replace it:
  *   - cancelled: never (the user or an admin cancelled it; a manual request still can)
+ *   - failed because the edition check held its finished download: never (an admin imports it or
+ *     picks another release; replacing the request would drop the download and fetch it again)
  *   - failed/warn with a block added during this attempt: now, count unchanged
  *     (the next search skips that release, and the blocklist bounds the retries)
  *   - failed/warn with no new block: after a growing wait from the failure
@@ -17,7 +19,9 @@
 
 import { prisma } from '@/lib/db';
 import { RMABLogger } from '@/lib/utils/logger';
+import { EDITION_HELD_PREFIX, isHeldForEdition } from '@/lib/constants/edition-check';
 import { REMOVED_FROM_LIBRARY_MESSAGE } from '@/lib/constants/request-statuses';
+import { SHELF_REMOVED_PREFIX } from '@/lib/constants/shelf-removed';
 
 const logger = RMABLogger.create('AutoReRequest');
 
@@ -39,12 +43,13 @@ export interface AutoReRequestCandidate {
   createdAt: Date;
   updatedAt: Date;
   autoRerequestCount: number;
+  errorMessage?: string | null;
 }
 
 /** A skip, shaped so createRequestForUser can return it as is. */
 export interface AutoReRequestSkip {
   success: false;
-  reason: 'cancelled_by_user' | 'retry_not_due' | 'removed_from_library';
+  reason: 'cancelled_by_user' | 'held_for_edition' | 'retry_not_due' | 'removed_from_library';
   message: string;
 }
 
@@ -56,6 +61,31 @@ export interface AutoReRequestGo {
 }
 
 export type AutoReRequestDecision = { skip: AutoReRequestSkip; nextCount?: never; logLine?: never } | AutoReRequestGo;
+
+const HELD_SKIP: AutoReRequestSkip = {
+  success: false,
+  reason: 'held_for_edition',
+  message: 'A finished download of this audiobook waits for an admin; only a manual request replaces it',
+};
+
+/** Skip for automatic callers while a finished download of the book, for any user, is held by the edition check or for a removed library */
+export async function heldForEditionSkip(asin: string): Promise<AutoReRequestSkip | null> {
+  const held = await prisma.request.findFirst({
+    where: {
+      audiobook: { audibleAsin: asin },
+      type: 'audiobook',
+      OR: [
+        { status: 'failed', errorMessage: { startsWith: EDITION_HELD_PREFIX } },
+        { status: { in: ['failed', 'warn'] }, errorMessage: { startsWith: SHELF_REMOVED_PREFIX } },
+      ],
+      deletedAt: null,
+    },
+    select: { id: true },
+  });
+  if (!held) return null;
+  logger.debug(`Not requesting ASIN ${asin} automatically: the download of request ${held.id} is held before import`);
+  return HELD_SKIP;
+}
 
 function goLine(existing: AutoReRequestCandidate, title: string, nextCount: number, why: string): string {
   return `Re-requested ${existing.status} request ${existing.id} ("${title}") automatically (${why}); ` +
@@ -81,6 +111,11 @@ export async function decideAutoReRequest(
         message: 'This request was cancelled; only a manual request replaces it',
       },
     };
+  }
+
+  if (isHeldForEdition(existing) || existing.errorMessage?.startsWith(SHELF_REMOVED_PREFIX)) {
+    logger.debug(`Not re-requesting request ${existing.id} ("${title}") automatically: its download is held before import`);
+    return { skip: HELD_SKIP };
   }
 
   const retries = existing.autoRerequestCount ?? 0;

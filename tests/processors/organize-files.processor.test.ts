@@ -17,6 +17,7 @@ const jobQueueMock = vi.hoisted(() => ({
 const configMock = vi.hoisted(() => ({
   getBackendMode: vi.fn(),
   get: vi.fn(),
+  getShelves: vi.fn(async (): Promise<unknown[]> => []),
 }));
 const formatCoercionMock = vi.hoisted(() => ({
   coerceToPlexCompatible: vi.fn(),
@@ -236,7 +237,7 @@ describe('processOrganizeFiles', () => {
       audioFiles: ['/data/media/audio/audiobooks/Autor/Deutsches Buch/book.m4b'],
     });
     prismaMock.audiobook.update.mockResolvedValue({});
-    configMock.getBackendMode.mockResolvedValue('plex');
+    configMock.getBackendMode.mockResolvedValue('audiobookshelf');
     configMock.get.mockImplementation(async (key: string) => {
       if (key === 'audiobook_path_template') return '{author}/{title}';
       return null; // trigger-scan disabled, etc.

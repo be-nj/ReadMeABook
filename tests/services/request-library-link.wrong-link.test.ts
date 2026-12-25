@@ -67,6 +67,15 @@ describe('path rule', () => {
     expect(notLinked(await findDeliveredLibraryItem(book, DELIVERED, ctx))).toBe(true);
   });
 
+  it('the same relative folder in another shelf\'s library links only when the files are the same', async () => {
+    const book = { id: 'ab-s', title: 'T', filePath: path.join(media, 'Author', 'Title'), filesHash: HASH, shelfLibraryId: 'lib-a' };
+    const rows = [{ plexGuid: 'other-shelf', plexLibraryId: 'lib-b', filePath: '/shelf-b/Author/Title', addedAt: minutes(10) }];
+    const listed = [{ externalId: 'other-shelf', isMissing: false }];
+    expect(await findDeliveredLibraryItem(book, DELIVERED, ctxWith(rows, async () => item(['other.m4b']), listed))).toEqual({ status: 'none' });
+    expect(await findDeliveredLibraryItem(book, DELIVERED, ctxWith(rows, async () => item(GENERIC), listed)))
+      .toEqual({ status: 'linked', plexGuid: 'other-shelf', via: 'hash' });
+  });
+
   it('a single-segment folder (template {title}): a suffix-only match by folder name alone does not link', async () => {
     const book = { id: 'ab-4', title: 'Dune', filePath: path.join(media, 'Dune'), filesHash: HASH };
     const rows = [{ plexGuid: 'item-other', filePath: '/audiobooks/Other Author/Dune', addedAt: minutes(10) }];

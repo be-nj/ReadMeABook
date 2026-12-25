@@ -30,7 +30,7 @@ vi.mock('@/lib/middleware/auth', () => {
 });
 vi.mock('@/lib/services/job-queue.service', () => ({ getJobQueueService: () => jobQueueMock }));
 vi.mock('@/lib/services/config.service', () => ({
-  getConfigService: () => ({ get: async () => null, getShelves: getShelvesMock, getAudibleRegion: async () => 'de' }),
+  getConfigService: () => ({ get: async () => null, isAudiobookshelfMode: async () => true, getShelves: getShelvesMock, getAudibleRegion: async () => 'de' }),
 }));
 vi.mock('@/lib/utils/audiobook-matcher', () => ({ findPlexMatch: async () => null }));
 vi.mock('@/lib/integrations/audible.service', () => ({
@@ -41,6 +41,8 @@ vi.mock('@/lib/integrations/audible.service', () => ({
   }),
 }));
 vi.mock('fs/promises', () => ({ default: fsMock, ...fsMock }));
+
+const { BULK_IMPORT_REFUSAL } = await import('@/lib/constants/bulk-import');
 
 const ASIN = 'B0STORE001';
 const FOLDER = '/downloads/complete';
@@ -110,6 +112,15 @@ describe('manual import', () => {
     expect(shelfUpdates()).toEqual([{ shelfLibraryId: 'kids-lib', shelfMediaPath: '/m/kids' }]);
   });
 
+  it('asks for a shelf when none matches the book, and takes the chosen one', async () => {
+    stores.books = { us: { [ASIN]: book('french') } };
+    const refused = await run();
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toMatchObject({ code: 'ShelfRequired' });
+    expect(prismaMock.request.create).not.toHaveBeenCalled();
+    expect((await run({ shelfLibraryId: 'en-lib' })).status).toBe(200);
+  });
+
   it('still answers 404 when no store has the book', async () => {
     stores.books = {};
     expect((await run()).status).toBe(404);
@@ -125,12 +136,25 @@ describe('bulk import', () => {
     expect(shelfUpdates()).toEqual([{ shelfLibraryId: 'en-lib', shelfMediaPath: '/m/en' }]);
   });
 
-  it('the text search goes on to the other shelf stores when the configured one has nothing', async () => {
+  it('refuses a row no shelf matches and goes on with the others', async () => {
+    stores.books = { us: { [ASIN]: book('french') } };
+    const { POST } = await import('@/app/api/admin/bulk-import/execute/route');
+    const response = await POST(post('/api/admin/bulk-import/execute', { imports: [{ folderPath: '/downloads/Book', asin: ASIN, audioFiles: ['Book.m4b'] }] }));
+    expect((await response.json()).results[0]).toMatchObject({ success: false, error: BULK_IMPORT_REFUSAL.noLibrary });
+    expect(prismaMock.request.create).not.toHaveBeenCalled();
+    expect(jobQueueMock.addOrganizeJob).not.toHaveBeenCalled();
+  });
+
+  it('the text search asks only the stores of one shelf, their results alternating', async () => {
     const { searchShelfStores } = await import('@/lib/services/audible-details-resolver');
-    stores.search = { uk: [book('english')] };
-    expect(await searchShelfStores('Book')).toEqual([book('english')]);
-    stores.search = { de: [book('german')], uk: [book('english')] };
-    expect(await searchShelfStores('Book')).toEqual([book('german')]);
+    const hit = (asin: string) => ({ asin });
+    stores.search = { us: [hit('US1'), hit('BOTH')], uk: [hit('UK1'), hit('BOTH'), hit('UK3')], de: [hit('DE1')] };
+    const asins = async (shelfId?: string) => (await searchShelfStores('Book', shelfId)).map((b) => b.asin);
+    expect(await asins()).toEqual(['US1', 'UK1', 'BOTH', 'UK3']); // the primary shelf
+    expect(await asins('de-lib')).toEqual(['DE1']);
+    expect(await asins('gone')).toEqual(['US1', 'UK1', 'BOTH', 'UK3']);
+    getShelvesMock.mockResolvedValue([]);
+    expect(await asins()).toEqual(['DE1']); // the global store
   });
 });
 

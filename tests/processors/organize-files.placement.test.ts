@@ -9,7 +9,7 @@ import { createPrismaMock } from '../helpers/prisma';
 const prismaMock = createPrismaMock();
 const organizerMock = vi.hoisted(() => ({ organize: vi.fn() }));
 const jobQueueMock = vi.hoisted(() => ({ addNotificationJob: vi.fn(() => Promise.resolve()) }));
-const configMock = vi.hoisted(() => ({ getBackendMode: vi.fn(), get: vi.fn() }));
+const configMock = vi.hoisted(() => ({ getBackendMode: vi.fn(), get: vi.fn(), getShelves: vi.fn() }));
 const blocklistMock = vi.hoisted(() => ({ addAutoBlock: vi.fn() }));
 const stored = vi.hoisted(() => ({ values: new Map<string, string>() }));
 
@@ -20,7 +20,7 @@ vi.mock('@/lib/services/config.service', () => ({ getConfigService: () => config
 vi.mock('@/lib/services/job-queue.service', () => ({ getJobQueueService: () => jobQueueMock }));
 vi.mock('@/lib/services/blocklist.service', () => blocklistMock);
 vi.mock('@/lib/integrations/audible.service', () => ({ getAudibleService: () => ({ getAudiobookDetails: vi.fn(async () => null) }) }));
-const editionMock = vi.hoisted(() => ({ findEditionMismatch: vi.fn(), holdForEdition: vi.fn() }));
+const editionMock = vi.hoisted(() => ({ findEditionMismatch: vi.fn(), holdForEdition: vi.fn(), isEditionAccepted: vi.fn(async () => false) }));
 vi.mock('@/lib/processors/organize-edition-check', () => editionMock);
 vi.mock('@/lib/utils/format-coercion', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/utils/format-coercion')>()),
@@ -104,6 +104,19 @@ describe('processOrganizeFiles: File placement and metadata.opf', () => {
     organizerMock.organize.mockResolvedValue(ok());
     await run();
     expect(placementArg()).toMatchObject({ metadataTaggingEnabled: false, filePlacement: 'hardlink_only', writeOpf: false });
+  });
+
+  it.each([
+    ['a client download waits with Retry', {}, 'warn'],
+    ['a manual import has failed', { cleanupSource: true, downloadHistoryId: undefined }, 'failed'],
+  ])('library removed before the import: %s, nothing is organized', async (_label, payload, status) => {
+    configMock.getShelves.mockResolvedValue([{ libraryId: 'en-lib', regions: ['us'], mediaPath: '/m/en', isPrimary: true }]);
+    prismaMock.audiobook.findUnique.mockResolvedValue({ id: 'a1', title: 'Book', author: 'Author', shelfLibraryId: 'gone-lib', shelfMediaPath: '/m/gone' });
+
+    expect(await run(payload)).toMatchObject({ success: false });
+    expect(organizerMock.organize).not.toHaveBeenCalled();
+    expect(guardedWrites().at(-1)).toMatchObject({ status, errorMessage: expect.stringMatching(/^Library not set up any more: .*gone-lib/) });
+    expect(blocklistMock.addAutoBlock).not.toHaveBeenCalled();
   });
 
   it('Plex mode copies and never writes an OPF, whatever is stored', async () => {
@@ -265,7 +278,7 @@ describe('processOrganizeFiles: edition check', () => {
 
   it('a client download that is another recording is held, nothing is organized', async () => {
     expect(await run()).toMatchObject({ success: false });
-    expect(editionMock.holdForEdition).toHaveBeenCalledWith('req-1', 'Held before import: x', expect.anything());
+    expect(editionMock.holdForEdition).toHaveBeenCalledWith('req-1', 'dh-1', 'Held before import: x', expect.anything());
     expect(organizerMock.organize).not.toHaveBeenCalled();
   });
 

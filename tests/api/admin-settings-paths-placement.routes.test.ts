@@ -97,6 +97,39 @@ describe('PUT /api/admin/settings/paths: File placement and Metadata', () => {
     expect(r.status).toBe(200);
     expect(upsertedValue('metadata_tagging_enabled')).toBe('true');
   });
+
+  describe('shelves (multi-library)', () => {
+    const shelves = [
+      { libraryId: 'a', language: 'en', audience: 'adult', region: 'us', regions: ['us'], mediaPath: '/media/old/', isPrimary: true },
+      { libraryId: 'b', language: 'de', audience: 'adult', region: 'de', regions: ['de'], mediaPath: '/media/de', isPrimary: false },
+    ];
+    beforeEach(() => {
+      stored.values.set('media_dir', '/media/old');
+      stored.values.set('audiobookshelf.shelves', JSON.stringify(shelves));
+    });
+
+    it('a shelf filing into the media directory moves with it, in one transaction', async () => {
+      expect((await put({ mediaDir: '/media/new' })).status).toBe(200);
+      const { data, where } = prismaMock.configuration.update.mock.calls[0][0];
+      expect(where).toEqual({ key: 'audiobookshelf.shelves' });
+      expect(JSON.parse(data.value).map((s: { mediaPath: string }) => s.mediaPath)).toEqual(['/media/new', '/media/de']);
+      expect(prismaMock.$transaction).toHaveBeenCalledTimes(1);
+      expect(configServiceMock.clearCache).toHaveBeenCalledWith('audiobookshelf.shelves');
+    });
+
+    it('an unchanged media directory leaves the shelves alone', async () => {
+      expect((await put({ mediaDir: '/media/old' })).status).toBe(200);
+      expect(upsertedValue('media_dir')).toBe('/media/old');
+      expect(prismaMock.configuration.update).not.toHaveBeenCalled();
+    });
+
+    it("refuses a download directory that is a shelf's folder", async () => {
+      const { status, payload } = await put({ downloadDir: '/media/de' });
+      expect(status).toBe(400);
+      expect(payload.error).toContain("every library's media output path");
+      expect(prismaMock.configuration.upsert).not.toHaveBeenCalled();
+    });
+  });
 });
 
 describe('GET /api/admin/settings: File placement values', () => {

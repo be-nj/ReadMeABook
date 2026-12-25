@@ -30,6 +30,7 @@ const audibleState = vi.hoisted(() => ({
     getAudiobookDetails: vi.fn(),
   },
   ctor: vi.fn(),
+  forRegion: vi.fn(),
 }));
 
 vi.mock('@/lib/db', () => ({
@@ -50,6 +51,7 @@ vi.mock('@/lib/integrations/plex.service', () => ({
 
 vi.mock('@/lib/integrations/audible.service', () => ({
   AudibleService: audibleState.ctor,
+  getAudibleService: audibleState.forRegion,
 }));
 
 vi.mock('@/lib/utils/audiobook-matcher', () => ({
@@ -827,6 +829,24 @@ describe('BookDate helpers', () => {
 
     expect(result).toBeNull();
     expect(audibleState.instance.search).toHaveBeenCalled();
+  });
+
+  it("searches the selected shelf's stores in order and stops at the first match", async () => {
+    prismaMock.audibleCache.findFirst.mockResolvedValue(null);
+    const store = (results: unknown[]) => ({
+      search: vi.fn().mockResolvedValue({ results }),
+      getAudiobookDetails: vi.fn().mockResolvedValue({ asin: 'ASIN-UK', title: 'Title', author: 'Author' }),
+    });
+    const stores: Record<string, ReturnType<typeof store>> = {
+      us: store([]), uk: store([{ asin: 'ASIN-UK', title: 'Title', author: 'Author' }]), au: store([]),
+    };
+    audibleState.forRegion.mockImplementation((region: string) => stores[region]);
+
+    const { matchToAudnexus } = await import('@/lib/bookdate/helpers');
+    expect((await matchToAudnexus('Title', 'Author', ['us', 'uk', 'au']))?.asin).toBe('ASIN-UK');
+    expect(stores.uk.getAudiobookDetails).toHaveBeenCalledWith('ASIN-UK', { fillSeries: false });
+    expect(stores.au.search).not.toHaveBeenCalled();
+    expect(audibleState.instance.search).not.toHaveBeenCalled();
   });
 
   it('returns null when Audible details are unavailable', async () => {

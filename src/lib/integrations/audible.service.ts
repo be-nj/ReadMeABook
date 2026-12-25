@@ -92,6 +92,8 @@ export interface AudibleSearchResult {
   totalResults: number;
   page: number;
   hasMore: boolean;
+  /** The store did not answer: `results` is empty for that reason */
+  failed?: true;
   /** Only while the admin language filter is on */
   languageFilter?: SearchLanguageFilterInfo;
 }
@@ -223,6 +225,10 @@ function audnexusPrimaryGenres(genres: unknown): string[] | undefined {
     .filter((name): name is string => typeof name === 'string' && name.trim() !== '');
   return names.length > 0 ? [...new Set(names)] : undefined;
 }
+
+/** A search over several stores: each store gets two tries of this length */
+const QUICK_SEARCH_TIMEOUT_MS = 4000;
+const QUICK_SEARCH_BACKOFF_MS = 500;
 
 export class AudibleService {
   private htmlClient!: AxiosInstance;
@@ -566,11 +572,11 @@ export class AudibleService {
     return audiobooks;
   }
 
-  /** Applies the admin language filter; bulk import opts out with `ignoreLanguageFilter`. `filters` (title/author/narrator) narrow it at Audible; `query` may then be empty */
+  /** Applies the admin language filter; bulk import opts out with `ignoreLanguageFilter`. `filters` (title/author/narrator) narrow it at Audible; `query` may then be empty. `quick`: give up on a store that does not answer after a few seconds, for a search over several stores */
   async search(
     query: string,
     page: number = 1,
-    { ignoreLanguageFilter = false, filters = {} }: { ignoreLanguageFilter?: boolean; filters?: SearchFilters } = {},
+    { ignoreLanguageFilter = false, filters = {}, quick = false }: { ignoreLanguageFilter?: boolean; filters?: SearchFilters; quick?: boolean } = {},
   ): Promise<AudibleSearchResult> {
     await this.initialize();
     const searched = describeSearch(query, filters);
@@ -587,9 +593,11 @@ export class AudibleService {
             page: page - 1,
             response_groups: CATALOG_RESPONSE_GROUPS,
           },
+          ...(quick && { timeout: QUICK_SEARCH_TIMEOUT_MS }),
         },
-        5,
+        quick ? 1 : 5,
         this.apiClient,
+        ...(quick ? [QUICK_SEARCH_BACKOFF_MS] : []),
       );
 
       const envelope: CatalogProductsResponse = response.data;
@@ -628,7 +636,7 @@ export class AudibleService {
       logger.error('Search failed', {
         error: error instanceof Error ? error.message : String(error),
       });
-      return { query, results: [], totalResults: 0, page, hasMore: false };
+      return { query, results: [], totalResults: 0, page, hasMore: false, failed: true };
     }
   }
 

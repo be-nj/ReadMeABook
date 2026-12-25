@@ -7,7 +7,7 @@ import { prisma } from '@/lib/db';
 import { getEncryptionService } from './encryption.service';
 import { RMABLogger } from '@/lib/utils/logger';
 import { AudibleRegion, DEFAULT_AUDIBLE_REGION } from '@/lib/types/audible';
-import { normalizeShelfRegions } from '@/lib/utils/shelf-regions';
+import { legacyShelves, parseLegacyLibraryIds, parseStoredShelves } from '@/lib/utils/shelf-config';
 
 const logger = RMABLogger.create('Config');
 
@@ -291,77 +291,17 @@ export class ConfigurationService {
    * Prefers `audiobookshelf.shelves` (JSON array). Falls back to the legacy
    * single-library config (library_ids / library_id, each inheriting the global
    * Audible region and media_dir) as one shelf per library, so existing installs
-   * keep working with no migration. Returns [] if nothing is configured.
+   * keep working with no migration. Returns [] if nothing is configured, and on Plex (a shelf is
+   * bound to an Audiobookshelf library; leftover shelves must not route after a backend switch).
    */
   async getShelves(): Promise<Shelf[]> {
-    const shelvesRaw = await this.get('audiobookshelf.shelves');
-    if (shelvesRaw) {
-      try {
-        const parsed = JSON.parse(shelvesRaw);
-        if (Array.isArray(parsed)) {
-          const shelves = parsed
-            .map((s) => this.normalizeShelf(s))
-            .filter((s): s is Shelf => s !== null);
-          if (shelves.length > 0) return shelves;
-        }
-      } catch {
-        // Malformed value — fall back to legacy derivation below.
-      }
-    }
+    if (!(await this.isAudiobookshelfMode())) return [];
+    const stored = parseStoredShelves(await this.get('audiobookshelf.shelves'));
+    if (stored.length > 0) return stored;
 
-    // Back-compat: one shelf per legacy library id, inheriting the global region
-    // and media_dir. Language/audience are unknown for legacy single-library
-    // installs (audience defaults to adult); routing over a single shelf is trivial.
-    const legacyIds = await this.getLegacyLibraryIds();
-    if (legacyIds.length === 0) return [];
-    const region = await this.getAudibleRegion();
-    const mediaPath = (await this.get('media_dir')) || '';
-    return legacyIds.map((libraryId, i) => ({
-      libraryId,
-      language: '',
-      audience: 'adult' as ShelfAudience,
-      region,
-      regions: [region],
-      mediaPath,
-      isPrimary: i === 0,
-    }));
-  }
-
-  private normalizeShelf(raw: unknown): Shelf | null {
-    if (!raw || typeof raw !== 'object') return null;
-    const s = raw as Record<string, unknown>;
-    const libraryId = typeof s.libraryId === 'string' ? s.libraryId : '';
-    if (!libraryId) return null;
-    const aud = s.audience;
-    const audience: ShelfAudience = aud === 'kids' || aud === 'teen' || aud === 'adult' ? aud : 'adult';
-    const regions = normalizeShelfRegions(s.regions, s.region);
-    return {
-      libraryId,
-      language: typeof s.language === 'string' ? s.language : '',
-      audience,
-      region: regions[0] ?? (typeof s.region === 'string' ? s.region : ''),
-      regions,
-      mediaPath: typeof s.mediaPath === 'string' ? s.mediaPath : '',
-      isPrimary: s.isPrimary === true,
-    };
-  }
-
-  /** Raw legacy library id list: `library_ids` (JSON), falling back to `library_id`. */
-  private async getLegacyLibraryIds(): Promise<string[]> {
-    const listRaw = await this.get('audiobookshelf.library_ids');
-    if (listRaw) {
-      try {
-        const parsed = JSON.parse(listRaw);
-        if (Array.isArray(parsed)) {
-          const ids = parsed.filter((x): x is string => typeof x === 'string' && x.length > 0);
-          if (ids.length > 0) return ids;
-        }
-      } catch {
-        // Malformed list value — fall back to the legacy single id below.
-      }
-    }
-    const legacy = await this.get('audiobookshelf.library_id');
-    return legacy ? [legacy] : [];
+    const ids = parseLegacyLibraryIds(await this.get('audiobookshelf.library_ids'), await this.get('audiobookshelf.library_id'));
+    if (ids.length === 0) return [];
+    return legacyShelves(ids, await this.getAudibleRegion(), await this.get('media_dir'));
   }
 
   /**

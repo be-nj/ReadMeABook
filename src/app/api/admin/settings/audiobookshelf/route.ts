@@ -5,7 +5,8 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth, requireAdmin, AuthenticatedRequest } from '@/lib/middleware/auth';
-import { ConfigUpdate } from '@/lib/services/config.service';
+import type { ConfigUpdate, Shelf } from '@/lib/services/config.service';
+import { legacyShelves, normalizeShelf, parseStoredShelves, shelfConfigError, withOnePrimary } from '@/lib/utils/shelf-config';
 import { RMABLogger } from '@/lib/utils/logger';
 import { resolveSecretForUrl } from '@/lib/utils/saved-credential';
 import { savedAudiobookshelfCredential } from '@/lib/services/saved-credentials.service';
@@ -24,77 +25,6 @@ export async function PUT(request: NextRequest) {
         const body = bodyResult.data;
         const { serverUrl, apiToken, shelves, libraryIds, libraryId, ebookLibraryId, triggerScanAfterImport, tagRequester, explicitMarkEnabled } = body;
 
-        // Normalise shelves. Accept legacy libraryIds/libraryId from older clients
-        // by deriving minimal shelves from them.
-        type IncomingShelf = {
-          libraryId?: unknown;
-          language?: unknown;
-          audience?: unknown;
-          region?: unknown;
-          regions?: unknown;
-          mediaPath?: unknown;
-          isPrimary?: unknown;
-        };
-        let normalizedShelves: Array<{
-          libraryId: string;
-          language: string;
-          audience: 'kids' | 'teen' | 'adult';
-          region: string;
-          regions: string[];
-          mediaPath: string;
-          isPrimary: boolean;
-        }>;
-
-        // A shelf searches a set of Audible stores; its home store (regions[0])
-        // implies the routing language (region → language is 1:1). Derive the
-        // language when the client didn't send one, so routing never relies on
-        // an empty language field. `region` stays as a mirror of regions[0].
-        const { normalizeShelfRegions, languageForRegions } = await import('@/lib/utils/shelf-regions');
-
-        if (Array.isArray(shelves)) {
-          normalizedShelves = (shelves as IncomingShelf[])
-            .filter((s) => s && typeof s.libraryId === 'string' && s.libraryId.length > 0)
-            .map((s) => {
-              const regions = normalizeShelfRegions(s.regions, s.region);
-              return {
-                libraryId: s.libraryId as string,
-                language:
-                  typeof s.language === 'string' && s.language.length > 0
-                    ? s.language
-                    : languageForRegions(regions),
-                audience:
-                  s.audience === 'kids' || s.audience === 'teen' || s.audience === 'adult'
-                    ? s.audience
-                    : 'adult',
-                region: regions[0] ?? '',
-                regions,
-                mediaPath: typeof s.mediaPath === 'string' ? s.mediaPath : '',
-                isPrimary: s.isPrimary === true,
-              };
-            });
-        } else {
-          const legacyIds: string[] = Array.isArray(libraryIds)
-            ? libraryIds.filter((x: unknown): x is string => typeof x === 'string' && x.length > 0)
-            : (libraryId ? [libraryId] : []);
-          normalizedShelves = legacyIds.map((id, i) => ({
-            libraryId: id,
-            language: '',
-            audience: 'adult' as const,
-            region: '',
-            regions: [],
-            mediaPath: '',
-            isPrimary: i === 0,
-          }));
-        }
-
-        // Ensure exactly one primary.
-        if (normalizedShelves.length > 0 && !normalizedShelves.some((s) => s.isPrimary)) {
-          normalizedShelves[0].isPrimary = true;
-        }
-
-        const ids = normalizedShelves.map((s) => s.libraryId);
-        const primary = normalizedShelves.find((s) => s.isPrimary) || normalizedShelves[0];
-
         // Ebook library: a string ('' clears it); omitted keeps the saved value
         if (ebookLibraryId !== undefined && typeof ebookLibraryId !== 'string') {
           return NextResponse.json({ error: 'ebookLibraryId must be a string' }, { status: 400 });
@@ -105,6 +35,42 @@ export async function PUT(request: NextRequest) {
 
         // Clearing both fields disconnects Audiobookshelf (URL and token removed together)
         const disconnect = !serverUrl && !apiToken;
+
+        // Shelves (multi-library). `shelves` replaces the set. An older client sends only library ids: configured
+        // shelves then keep their stores, audience and path, and libraryId names the primary one
+        let nextShelves: Shelf[] | null = null; // null: `audiobookshelf.shelves` stays as it is
+        let ids: string[] | null = null; // null: the mirrors stay too
+        if (Array.isArray(shelves)) {
+          nextShelves = withOnePrimary(shelves.map(normalizeShelf).filter((s): s is Shelf => s !== null));
+        } else {
+          const sentIds = Array.isArray(libraryIds) ? libraryIds.filter((x: unknown): x is string => typeof x === 'string' && x.length > 0) : null;
+          const sentPrimary = typeof libraryId === 'string' && libraryId ? libraryId : null;
+          const stored = parseStoredShelves(await configService.get('audiobookshelf.shelves'));
+          const known = (id: string) => stored.some((s) => s.libraryId === id);
+          const wanted = sentIds ?? (sentPrimary ? (known(sentPrimary) ? stored.map((s) => s.libraryId) : [sentPrimary]) : []);
+          if (wanted.length === 0) {
+            if (disconnect) nextShelves = [];
+          } else if (stored.length > 0) {
+            const added = legacyShelves(
+              wanted.filter((id) => !known(id)),
+              await configService.get('audible.region'),
+              await configService.get('media_dir')
+            ).map((s) => ({ ...s, isPrimary: false }));
+            const kept = [...stored.filter((s) => wanted.includes(s.libraryId)), ...added];
+            nextShelves = withOnePrimary(
+              sentPrimary && wanted.includes(sentPrimary) ? kept.map((s) => ({ ...s, isPrimary: s.libraryId === sentPrimary })) : kept
+            );
+          } else {
+            // Still a config without shelves: they are derived when read, the first id as primary
+            ids = sentPrimary && wanted.includes(sentPrimary) ? [sentPrimary, ...wanted.filter((id) => id !== sentPrimary)] : wanted;
+          }
+        }
+        if (nextShelves) {
+          const shelfError = disconnect ? null : shelfConfigError(nextShelves, await configService.get('download_dir'));
+          if (shelfError) return NextResponse.json({ error: shelfError }, { status: 400 });
+          ids = nextShelves.map((s) => s.libraryId);
+        }
+        const primaryId = nextShelves?.find((s) => s.isPrimary)?.libraryId ?? ids?.[0] ?? '';
 
         // A masked, empty or omitted token keeps the saved one — only when the URL stays the saved URL
         const resolvedToken = disconnect
@@ -123,10 +89,14 @@ export async function PUT(request: NextRequest) {
 
         const updates: ConfigUpdate[] = [
           { key: 'audiobookshelf.server_url', value: serverUrl || '' },
-          { key: 'audiobookshelf.shelves', value: JSON.stringify(normalizedShelves) },
+          ...(nextShelves ? [{ key: 'audiobookshelf.shelves', value: JSON.stringify(nextShelves) }] : []),
           // Mirrors for owned-sync and legacy readers not yet using shelves.
-          { key: 'audiobookshelf.library_ids', value: JSON.stringify(ids) },
-          { key: 'audiobookshelf.library_id', value: primary?.libraryId || '' },
+          ...(ids
+            ? [
+                { key: 'audiobookshelf.library_ids', value: JSON.stringify(ids) },
+                { key: 'audiobookshelf.library_id', value: primaryId },
+              ]
+            : []),
           { key: 'audiobookshelf.trigger_scan_after_import', value: triggerScanAfterImport === true ? 'true' : 'false' },
         ];
 
@@ -157,8 +127,8 @@ export async function PUT(request: NextRequest) {
           updates.push({ key: EXPLICIT_MARK_SETTING_KEY, value: explicitMarkEnabled ? 'true' : 'false' });
         }
 
-        // Update configuration
-        await configService.setMany(updates);
+        // In one transaction: the shelves and their mirrors, and the URL with its token, belong together
+        await configService.setManyAtomic(updates);
 
         if (startBackfill) {
           try {

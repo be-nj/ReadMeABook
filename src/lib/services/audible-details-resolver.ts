@@ -12,7 +12,8 @@
 import { getAudibleService, type AudibleAudiobook } from '@/lib/integrations/audible.service';
 import { getConfigService } from '@/lib/services/config.service';
 import { AUDIBLE_REGIONS, DEFAULT_AUDIBLE_REGION, type AudibleRegion } from '@/lib/types/audible';
-import { allShelfRegions } from '@/lib/utils/shelf-regions';
+import { allShelfRegions, asAudibleRegion, shelfRegions } from '@/lib/utils/shelf-regions';
+import { searchStores } from '@/lib/services/search-stores';
 import { RMABLogger } from '@/lib/utils/logger';
 
 const logger = RMABLogger.create('AudibleDetailsResolver');
@@ -27,7 +28,7 @@ export interface ResolvedAudiobookDetails {
 
 /** Narrow an untrusted string to a known Audible region code. */
 export function parseAudibleRegion(value: string | null | undefined): AudibleRegion | undefined {
-  return value && value in AUDIBLE_REGIONS ? (value as AudibleRegion) : undefined;
+  return asAudibleRegion(value);
 }
 
 /** Distinct, valid regions across all configured shelves (best-effort). */
@@ -92,24 +93,30 @@ export async function resolveAudiobookDetails(
   return null;
 }
 
-/**
- * Text search for files already on disk (bulk import), in any language: the global store, then each
- * other shelf store until one has results.
- */
-export async function searchShelfStores(query: string): Promise<AudibleAudiobook[]> {
-  const service = getAudibleService();
-  const found = (await service.search(query, 1, { ignoreLanguageFilter: true })).results;
-  if (found.length > 0) return found;
-  let searched: AudibleRegion | undefined;
+/** The stores of the chosen shelf, else of the primary one; [undefined] = the global store (no shelves) */
+async function storesOfShelf(shelfId: string | undefined): Promise<Array<AudibleRegion | undefined>> {
   try {
-    searched = service.getRegion();
+    const shelves = await getConfigService().getShelves();
+    const shelf = shelves.find((s) => s.libraryId === shelfId) ?? shelves.find((s) => s.isPrimary) ?? shelves[0];
+    const regions = shelf ? shelfRegions(shelf) : [];
+    return regions.length > 0 ? regions : [undefined];
   } catch {
-    searched = undefined;
+    return [undefined];
   }
-  for (const region of await getShelfRegions()) {
-    if (region === searched) continue;
-    const { results } = await getAudibleService(region).search(query, 1, { ignoreLanguageFilter: true });
-    if (results.length > 0) return results;
+}
+
+/**
+ * Text search for files already on disk (bulk import), in any language, over one shelf's stores. Every
+ * store's results alternate, the home store's first, so a short list holds books of all of them.
+ */
+export async function searchShelfStores(query: string, shelfId?: string): Promise<AudibleAudiobook[]> {
+  const stores = await storesOfShelf(shelfId);
+  const perStore = (await searchStores(stores, query, 1, { ignoreLanguageFilter: true })).map((r) => r.results);
+  const merged = new Map<string, AudibleAudiobook>();
+  for (let i = 0; i < Math.max(...perStore.map((results) => results.length)); i++) {
+    for (const results of perStore) {
+      if (results[i] && !merged.has(results[i].asin)) merged.set(results[i].asin, results[i]);
+    }
   }
-  return found;
+  return [...merged.values()];
 }

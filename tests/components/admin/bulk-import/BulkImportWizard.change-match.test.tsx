@@ -13,6 +13,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const fetchWithAuthMock = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/utils/api', () => ({ fetchWithAuth: fetchWithAuthMock }));
+const shelves = vi.hoisted(() => ({ list: [] as object[] }));
+vi.mock('@/lib/hooks/useAudiobooks', () => ({ useShelves: () => ({ shelves: shelves.list }) }));
 
 const SCAN = { asin: 'B0SCAN0001', title: 'Scan Guess', author: 'Guess Author', narrator: 'Guess Narrator' };
 const FREE = { asin: 'B0FREE0001', title: 'Free Pick', author: 'Pick Author', narrator: 'Pick Narrator', coverArtUrl: '/free.jpg', durationMinutes: 485, inLibrary: false, hasActiveRequest: false };
@@ -75,13 +77,14 @@ const matchCalls = () => fetchWithAuthMock.mock.calls.map((c) => String(c[0])).f
 const backdrop = () => document.body.querySelector<HTMLElement>('div.fixed.inset-0')!;
 const rowOf = (name: string) => screen.getAllByTestId('bulk-import-row').find((r) => within(r).queryAllByText(name).length > 0)!;
 
-async function openReview() {
+async function openReview(beforeScan?: () => void) {
   const { BulkImportWizard } = await import('@/components/admin/BulkImportWizard');
   const onClose = vi.fn();
   render(<BulkImportWizard isOpen onClose={onClose} />);
   await act(async () => {});
   fireEvent.click(screen.getByText('Downloads'));
   await act(async () => {});
+  beforeScan?.();
   fireEvent.click(screen.getByText('Scan for Audiobooks'));
   await act(async () => {});
   await screen.findByText('Start Import');
@@ -311,6 +314,29 @@ describe('Bulk Import review: Change match / Find match', () => {
     expect(screen.getByText('1 book could not be queued.')).toBeTruthy();
     const list = screen.getByRole('list', { name: 'Books not queued' });
     expect(within(list).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['AskedAlready requested']);
+  });
+
+  it('the shelf chosen for the scan is the one Change match searches', async () => {
+    shelves.list = [
+      { libraryId: 'en-lib', label: 'English', regions: ['us', 'uk'], isPrimary: true },
+      { libraryId: 'de-lib', label: 'German', regions: ['de'], isPrimary: false },
+    ];
+    try {
+      await openReview(() => fireEvent.change(screen.getByLabelText('Shelf'), { target: { value: 'de-lib' } }));
+      const scan = fetchWithAuthMock.mock.calls.find((c) => c[0] === '/api/admin/bulk-import/scan')!;
+      expect(JSON.parse(scan[1].body)).toMatchObject({ shelf: 'de-lib' });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Change match for Wrong' }));
+      await act(async () => {});
+      expect(new URL(matchCalls().at(-1)!, 'http://x').searchParams.get('shelf')).toBe('de-lib');
+
+      fireEvent.change(screen.getByLabelText('Shelf'), { target: { value: 'en-lib' } });
+      await act(async () => {});
+      expect(matchCalls()).toHaveLength(2);
+      expect(new URL(matchCalls().at(-1)!, 'http://x').searchParams.get('shelf')).toBe('en-lib');
+    } finally {
+      shelves.list = [];
+    }
   });
 
   it('controls are disabled while the import runs', async () => {

@@ -98,7 +98,7 @@ describe('scrapeSeriesPage', () => {
 
     const detail = await scrapeSeriesPage(SERIES);
 
-    expect(Object.keys(detail ?? {})).toEqual(['asin', 'title', 'bookCount', 'rating', 'ratingCount', 'description', 'tags', 'books', 'similarSeries', 'audibleUrl', 'hasMore', 'page']);
+    expect(Object.keys(detail ?? {})).toEqual(['asin', 'title', 'bookCount', 'rating', 'ratingCount', 'description', 'tags', 'books', 'similarSeries', 'audibleUrl', 'hasMore', 'page', 'region']);
     expect(detail?.books).toHaveLength(3);
   });
 
@@ -150,7 +150,7 @@ describe('GET /api/series/[asin]', () => {
 
     expect(Object.keys(body)).toEqual(['success', 'series', 'hasMore', 'page']);
     // (rating, ratingCount and description are undefined here, so JSON leaves them out)
-    expect(Object.keys(body.series)).toEqual(['asin', 'title', 'bookCount', 'tags', 'books', 'similarSeries', 'audibleUrl', 'hasMore', 'page']);
+    expect(Object.keys(body.series)).toEqual(['asin', 'title', 'bookCount', 'tags', 'books', 'similarSeries', 'audibleUrl', 'hasMore', 'page', 'region']);
     expect(body.series.books).toHaveLength(2);
   });
 

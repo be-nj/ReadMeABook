@@ -12,7 +12,7 @@ import { NextRequest } from 'next/server';
 import { isEndpointAllowed } from '@/lib/constants/api-tokens';
 
 const ISSUED_AT = vi.hoisted(() => 1_700_000_000);
-const audibleMock = vi.hoisted(() => ({ getAudiobookDetails: vi.fn(), search: vi.fn() }));
+const audibleMock = vi.hoisted(() => ({ getAudiobookDetails: vi.fn(), search: vi.fn(), getRegion: () => 'us' }));
 const sessionUsers = vi.hoisted(() => ({
   'u-admin': { id: 'u-admin', role: 'admin', deletedAt: null, registrationStatus: 'approved' },
   'u-user': { id: 'u-user', role: 'user', deletedAt: null, registrationStatus: 'approved' },
@@ -39,6 +39,7 @@ vi.mock('@/lib/services/config.service', () => ({
     get: async () => null,
     getBackendMode: async () => 'audiobookshelf',
     getAudibleRegion: async () => 'us',
+    getShelves: async () => [],
   }),
 }));
 vi.mock('@/lib/integrations/audible.service', () => ({ getAudibleService: () => audibleMock }));

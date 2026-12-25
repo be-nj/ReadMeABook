@@ -146,6 +146,8 @@ export type TokenApprovalOutcome =
   | 'invalid_status'
   | 'source_unavailable'
   | 'pick_rejected'
+  | 'shelf_required'
+  | 'unsafe_shelf'
   | 'refused_deny'
   | 'refused_release'
   | 'invalid_body'
@@ -166,6 +168,9 @@ export function approvalOutcome(result: ApprovalResult): { outcome: TokenApprova
       return { outcome: 'source_unavailable', status: 'awaiting_approval' };
     case 'pick_rejected':
       return { outcome: 'pick_rejected', status: 'awaiting_approval' };
+    case 'shelf_required':
+    case 'unsafe_shelf':
+      return { outcome: result.code, status: 'awaiting_approval' };
     default: {
       const unmapped: never = result;
       return { outcome: 'error', status: String((unmapped as { code?: unknown }).code ?? null) };

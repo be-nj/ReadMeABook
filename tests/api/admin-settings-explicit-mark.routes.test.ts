@@ -11,7 +11,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPrismaMock } from '../helpers/prisma';
 
 const prismaMock = createPrismaMock();
-const configServiceMock = vi.hoisted(() => ({ get: vi.fn(), setMany: vi.fn(), clearCache: vi.fn() }));
+const configServiceMock = vi.hoisted(() => ({ get: vi.fn(), setManyAtomic: vi.fn(), clearCache: vi.fn() }));
 const state = vi.hoisted(() => ({ role: 'admin' }));
 
 vi.mock('@/lib/db', () => ({ prisma: prismaMock }));
@@ -43,7 +43,7 @@ async function putAbs(body: Record<string, unknown>) {
   return { status: response.status, body: await response.json() };
 }
 
-const savedKey = () => configServiceMock.setMany.mock.calls[0]?.[0].find((u: { key: string }) => u.key === KEY);
+const savedKey = () => configServiceMock.setManyAtomic.mock.calls[0]?.[0].find((u: { key: string }) => u.key === KEY);
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -51,7 +51,7 @@ beforeEach(() => {
   prismaMock.user.count.mockResolvedValue(0);
   prismaMock.user.findMany.mockResolvedValue([]);
   configServiceMock.get.mockResolvedValue(null);
-  configServiceMock.setMany.mockResolvedValue(undefined);
+  configServiceMock.setManyAtomic.mockResolvedValue(undefined);
 });
 
 describe('settings GET: explicitMarkEnabled (#542)', () => {
@@ -98,6 +98,6 @@ describe('ABS settings PUT: explicitMarkEnabled (#542)', () => {
     const res = await putAbs({ explicitMarkEnabled: true });
 
     expect(res.status).toBe(403);
-    expect(configServiceMock.setMany).not.toHaveBeenCalled();
+    expect(configServiceMock.setManyAtomic).not.toHaveBeenCalled();
   });
 });

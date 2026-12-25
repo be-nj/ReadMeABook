@@ -40,6 +40,8 @@ export interface SeriesDetail {
   books: Audiobook[];
   similarSeries: SimilarSeries[];
   audibleUrl: string;
+  /** The Audible store the page was read from */
+  region?: string;
 }
 
 export function useSeriesSearch(query: string) {
@@ -80,15 +82,18 @@ function dedupeByAsin<T extends { asin: string }>(items: T[]): T[] {
   });
 }
 
-export function useSeriesDetail(asin: string | null) {
+/** `region`: the Audible store the series ASIN came from; later pages follow the store that answered */
+export function useSeriesDetail(asin: string | null, region?: string | null) {
   const prevAsinRef = useRef<string | null>(null);
+  const pageUrl = (page: number, store?: string | null) =>
+    `/api/series/${asin}?page=${page}${store ? `&region=${encodeURIComponent(store)}` : ''}`;
 
   const { data, error, size, setSize, isLoading, isValidating } = useSWRInfinite(
     (pageIndex, prevPageData) => {
       if (!asin) return null;
-      if (pageIndex === 0) return `/api/series/${asin}?page=1`;
+      if (pageIndex === 0) return pageUrl(1, region);
       if (!prevPageData?.hasMore) return null;
-      return `/api/series/${asin}?page=${pageIndex + 1}`;
+      return pageUrl(pageIndex + 1, prevPageData.series?.region ?? region);
     },
     authenticatedFetcher,
     {

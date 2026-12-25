@@ -31,8 +31,10 @@
 >
 > - **Owned across all libraries** — ownership is detected across every enabled Audiobookshelf library, not just one.
 > - **Language/audience routing** — requests are filed into the matching library by language and audience (audience falls back upward only).
-> - **Per-shelf Audible region** + a **region switch in search** (browse the German vs. English store).
+> - **Audible stores per shelf** + a **shelf picker in search** (each shelf searches all of its stores, e.g. US and UK).
 > - **Per-request override** — the request dialog shows the resolved target library and lets you change it; downgrading the audience (e.g. an adult title into a kids library) is admin-only and gated behind a warning.
+>
+> The image with these additions is `ghcr.io/be-nj/readmeabook:multilib` (linux/amd64 only). The setup commands and `docker-compose.yml` below use the upstream image, which does not have them: replace the image name.
 >
 > Strictly backwards compatible: a single-library setup behaves exactly as upstream and is migrated automatically. See [Multi-library shelves](#-multi-library-shelves) for details. Fork-only items are marked **🔱** throughout this README.
 
@@ -42,7 +44,7 @@ ReadMeABook (RMAB) is a self-hosted request manager and downloader for audiobook
 
 ## Features
 
-- **🔱 Multi-library shelves** *(fork)*: Route requests to the right library by language & audience, with per-shelf region and a per-request override
+- **🔱 Multi-library shelves** *(fork)*: Route requests to the right library by language & audience, with Audible stores per shelf and a per-request override
 
 ### Find and request
 
@@ -95,14 +97,15 @@ ReadMeABook (RMAB) is a self-hosted request manager and downloader for audiobook
 Run more than one Audiobookshelf library (e.g. German, English, and a kids
 collection) from a single instance. Each enabled library becomes a **shelf** with:
 
-- an **Audible region** (which also sets the shelf's language for routing),
+- one or more **Audible stores** (the first one, the home store, sets the shelf's language for routing),
 - an **audience** tier (adult / teen / kids),
 - a **media output path** where its downloads are filed.
 
 **Ownership** is detected across *all* enabled libraries (a book counts as owned
 if it's in any of them). When you request a book, it's **routed** to the matching
-shelf by language and audience — audience only ever falls back *upward* (a kids
-title is never filed into an adult-only shelf, and vice-versa). The request
+shelf by language and audience — audience only ever falls back *upward*: a kids
+title without a kids shelf goes to the next older one, and an adult title is
+never routed into a kids shelf automatically. The request
 dialog shows the resolved target library and lets you **override** it per request.
 
 **Kids-safety:** filing a book into a library for a *younger* audience than the
@@ -110,8 +113,11 @@ book itself (e.g. an adult title into a kids library) is **blocked** — only an
 admin can force it, after an explicit warning. This applies to manual overrides;
 automatic routing never downgrades on its own.
 
-Searches are **region-aware**: the search bar has a region switch (defaulting to
-your primary shelf) so you can browse the German or the English Audible store.
+Searches are **shelf-aware**: the search bar has a shelf picker (defaulting to
+your primary shelf), and a search covers all Audible stores of the chosen shelf.
+
+These shelves are in the fork's image `ghcr.io/be-nj/readmeabook:multilib`
+(linux/amd64 only), not in the upstream image used in the setup commands below.
 
 Strictly backwards compatible: a single-library setup behaves exactly as before
 and is migrated automatically.

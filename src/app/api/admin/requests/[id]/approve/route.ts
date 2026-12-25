@@ -26,6 +26,8 @@ const logger = RMABLogger.create('API.Admin.Requests.Approve');
 const ApprovalActionSchema = z.object({
   action: z.enum(['approve', 'deny']),
   selectedTorrent: z.any().optional(),
+  shelfLibraryId: z.string().optional(),
+  forceShelfOverride: z.boolean().optional(),
 });
 
 /**
@@ -67,7 +69,7 @@ export async function POST(
         const body = bodyResult.data;
 
         // Validate action and optional admin-selected torrent
-        const { action, selectedTorrent } = ApprovalActionSchema.parse(body);
+        const { action, selectedTorrent, shelfLibraryId, forceShelfOverride } = ApprovalActionSchema.parse(body);
 
         // Token callers: approve only, never a named release (checked before any row is read)
         const refusal = tokenCaller ? tokenApprovalRefusal({ action, selectedTorrent }) : null;
@@ -81,6 +83,7 @@ export async function POST(
           action,
           adminId: req.user.sub,
           adminSelectedTorrent: tokenCaller ? undefined : selectedTorrent,
+          shelf: { shelfLibraryId, forceShelfOverride },
           via: tokenCaller ? 'api_token' : 'web',
         });
         if (tokenCaller) {
@@ -108,6 +111,10 @@ export async function POST(
               return selectionFailureResponse({ error: result.error, retryable: true });
             case 'pick_rejected':
               return rejectedSelectionResponse(result.message);
+            case 'shelf_required':
+              return NextResponse.json({ error: 'ShelfRequired', message: result.message }, { status: 409 });
+            case 'unsafe_shelf':
+              return NextResponse.json({ error: 'UnsafeAudienceOverride', message: result.message }, { status: 409 });
           }
         }
 

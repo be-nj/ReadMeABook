@@ -367,6 +367,10 @@ model DownloadHistory {
   addedByRmab      Boolean?  @map("added_by_rmab")
   downloadError    String?   @map("download_error") @db.Text
   downloadPath     String?   @map("download_path") @db.Text
+  // Held by the edition check: automatic searches for its book skip this exact release
+  editionHeld      Boolean   @default(false) @map("edition_held")
+  // An admin imported it although its running time differs from Audible's: not checked again (edition check)
+  editionAccepted  Boolean   @default(false) @map("edition_accepted")
   startedAt        DateTime? @map("started_at")
   completedAt      DateTime? @map("completed_at")
   createdAt        DateTime  @default(now()) @map("created_at")

@@ -14,6 +14,7 @@ import {
   isAlreadyRequested,
   isAlreadySwiped,
 } from '@/lib/bookdate/helpers';
+import { bookDateRegions } from '@/lib/bookdate/library-selection';
 import { RMABLogger } from '@/lib/utils/logger';
 
 const logger = RMABLogger.create('API.BookDate.Recommendations');
@@ -93,6 +94,7 @@ async function handler(req: AuthenticatedRequest) {
     // Match to Audnexus and filter
     const batchId = `batch_${Date.now()}`;
     const matched: any[] = [];
+    const regions = await bookDateRegions(userPreferences.libraryId);
 
     for (const rec of aiResponse.recommendations) {
       if (!rec.title || !rec.author) {
@@ -114,7 +116,7 @@ async function handler(req: AuthenticatedRequest) {
 
       // Match to Audnexus
       try {
-        const audnexusMatch = await matchToAudnexus(rec.title, rec.author);
+        const audnexusMatch = await matchToAudnexus(rec.title, rec.author, regions);
 
         if (!audnexusMatch) {
           logger.warn('No Audnexus match', { title: rec.title, author: rec.author });

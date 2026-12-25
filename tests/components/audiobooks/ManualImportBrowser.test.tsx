@@ -86,4 +86,48 @@ describe('ManualImportBrowser', () => {
 
     expect(importBody()).toEqual({ asin: book.asin, folderPath: '/downloads', selectedFiles: ['Book.mp3'], cleanupSource: false });
   });
+
+  it('a running time that differs is a warning: Import Anyway sends the confirmation', async () => {
+    const { onSuccess } = await openAndImport({});
+    fetchWithAuthMock.mockImplementation(async (url: string, init?: RequestInit) =>
+      url === '/api/admin/manual-import' && !JSON.parse(String(init?.body)).acceptRuntime
+        ? json({ error: 'These files run 3 h 43 min, Audible lists 21 h 2 min', code: 'RuntimeMismatch' }, false)
+        : answer(url));
+    fireEvent.click(screen.getByRole('button', { name: /Select This Folder/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Start Import' }));
+    await act(async () => {});
+    expect(screen.getByText(/These files run 3 h 43 min/)).toBeInTheDocument();
+    expect(onSuccess).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Import Anyway' }));
+    await act(async () => {});
+    expect(JSON.parse(fetchWithAuthMock.mock.calls.at(-1)![1].body)).toMatchObject({ acceptRuntime: true });
+    expect(onSuccess).toHaveBeenCalled();
+  });
+
+  it('another refusal offers no Import Anyway', async () => {
+    await openAndImport({});
+    fetchWithAuthMock.mockImplementation(async (url: string) =>
+      url === '/api/admin/manual-import' ? json({ error: 'Choose a library', code: 'ShelfRequired' }, false) : answer(url));
+    fireEvent.click(screen.getByRole('button', { name: /Select This Folder/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Start Import' }));
+    await act(async () => {});
+    expect(screen.getByText('Choose a library')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Import Anyway' })).toBeNull();
+  });
+
+  it('a folder that changed since it was listed is shown again instead of imported', async () => {
+    await openAndImport({});
+    fireEvent.click(screen.getByRole('button', { name: /Select This Folder/ }));
+    fetchWithAuthMock.mockImplementation(async (url: string) => url.startsWith('/api/admin/filesystem/browse?')
+      ? json({ path: '/downloads', entries: [], audioFiles: [{ name: 'Book.mp3', size: 4096 }, { name: 'Book 2.mp3', size: 1024 }] })
+      : answer(url));
+    fireEvent.click(screen.getByRole('button', { name: 'Start Import' }));
+    await act(async () => {});
+    expect(importBody()).toBeUndefined();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Start Import' }));
+    await act(async () => {});
+    expect(importBody().selectedFiles.sort()).toEqual(['Book 2.mp3', 'Book.mp3']);
+  });
 });

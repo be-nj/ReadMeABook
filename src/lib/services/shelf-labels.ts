@@ -6,23 +6,20 @@
  * shelf's libraryId. Best-effort — on any failure the id is the label.
  */
 
-import { getConfigService, type Shelf } from '@/lib/services/config.service';
+import type { Shelf } from '@/lib/services/config.service';
+import { absRequest } from '@/lib/services/audiobookshelf/api';
 import { shelfRegions } from '@/lib/utils/shelf-regions';
 
-/** Map of Audiobookshelf library id → display name (empty on failure). */
+const LIBRARY_NAMES_TIMEOUT_MS = 5000;
+
+/** Map of Audiobookshelf library id → display name (empty on failure, or when the server doesn't answer in time). */
 export async function fetchLibraryNames(): Promise<Record<string, string>> {
   try {
-    const config = getConfigService();
-    const serverUrl = await config.get('audiobookshelf.server_url');
-    const apiToken = await config.get('audiobookshelf.api_token');
-    if (!serverUrl || !apiToken) return {};
-    const res = await fetch(`${serverUrl.replace(/\/$/, '')}/api/libraries`, {
-      headers: { Authorization: `Bearer ${apiToken}` },
+    const { libraries } = await absRequest<{ libraries?: Array<{ id?: string; name?: string } | null> }>('/libraries', {
+      timeoutMs: LIBRARY_NAMES_TIMEOUT_MS,
     });
-    if (!res.ok) return {};
-    const data = await res.json();
     const map: Record<string, string> = {};
-    for (const lib of data.libraries || []) {
+    for (const lib of libraries || []) {
       if (lib?.id) map[lib.id] = lib.name || lib.id;
     }
     return map;

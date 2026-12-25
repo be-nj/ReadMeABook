@@ -26,7 +26,7 @@ vi.mock('@/lib/middleware/auth', () => ({
 }));
 vi.mock('@/lib/services/job-queue.service', () => ({ getJobQueueService: () => jobQueueMock }));
 vi.mock('@/lib/integrations/audible.service', () => ({ getAudibleService: () => ({ getAudiobookDetails: vi.fn() }) }));
-vi.mock('fs/promises', () => fsMock);
+vi.mock('fs/promises', () => ({ ...fsMock, default: fsMock }));
 vi.mock('path', async () => {
   const actual = await vi.importActual<typeof import('path')>('path');
   return { ...actual, default: actual, resolve: (...args: string[]) => actual.posix.resolve(...args), extname: actual.posix.extname };

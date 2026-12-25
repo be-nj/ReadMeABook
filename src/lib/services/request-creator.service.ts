@@ -15,13 +15,13 @@
 
 import { prisma } from '@/lib/db';
 import { getJobQueueService } from '@/lib/services/job-queue.service';
-import { resolveRequestShelf } from '@/lib/services/request-shelf';
+import { resolveShelfForSavedBook, shelfColumns } from '@/lib/services/request-shelf';
 import { RMABLogger } from '@/lib/utils/logger';
 import { shouldWaitForRelease } from '@/lib/services/release-gate';
 import { seedAsin, getSiblingAsins } from '@/lib/services/works.service';
 import { isLibraryCoverSource, sanitizeCoverArtUrl } from '@/lib/utils/cover-art-url';
 import { createRequestReplacing, RE_REQUESTABLE_STATUSES, RequestAlreadyReplacedError } from '@/lib/services/request-rerequest';
-import { decideAutoReRequest, removedFromLibrarySkip, type AutoReRequestGo } from '@/lib/services/auto-rerequest';
+import { decideAutoReRequest, heldForEditionSkip, removedFromLibrarySkip, type AutoReRequestGo } from '@/lib/services/auto-rerequest';
 import { coverForRequestedBook, detailsForNewBook, lookedUpTitleAuthorUpdates, lookUpBookDetails, type BookDetailsSource } from '@/lib/services/request-book-details';
 import { resolveAutoApprove } from '@/lib/utils/permissions';
 import { accessRequestRefusal, ALREADY_AVAILABLE, grantable, libraryHolding } from '@/lib/services/library-access.service';
@@ -68,7 +68,7 @@ export interface CreateRequestOptions {
 export type CreateRequestResult =
   /** `accessTagged`: set for a granted access request (true: the requester's tag is on the ABS item). */
   | { success: true; request: any; accessTagged?: boolean }
-  | { success: false; reason: 'already_available' | 'access_unavailable' | 'being_processed' | 'duplicate' | 'user_not_found' | 'ignored' | 'cancelled_by_user' | 'retry_not_due' | 'removed_from_library' | 'unsafe_audience_override'; message: string };
+  | { success: false; reason: 'already_available' | 'access_unavailable' | 'being_processed' | 'duplicate' | 'user_not_found' | 'ignored' | 'cancelled_by_user' | 'held_for_edition' | 'retry_not_due' | 'removed_from_library' | 'unsafe_audience_override'; message: string };
 
 /**
  * Create a request for a user, with full duplicate detection, library checks,
@@ -96,8 +96,8 @@ export async function createRequestForUser(
     return { success: false, reason: 'being_processed', message: 'This audiobook is being processed and will be available soon' };
   }
 
-  // A book removed from the library comes back only through a manual request (#214)
-  const removedSkip = automatic && !existingActiveRequest ? await removedFromLibrarySkip(audiobook.asin) : null;
+  // A book removed from the library (#214), or with a download held before import, waits for a person
+  const removedSkip = automatic && !existingActiveRequest ? (await removedFromLibrarySkip(audiobook.asin)) ?? (await heldForEditionSkip(audiobook.asin)) : null;
   if (removedSkip) return removedSkip;
 
   // Already in the library (an available request, or a library match): refused, or an access request
@@ -160,30 +160,29 @@ export async function createRequestForUser(
     logger.warn(`Failed to fetch Audnexus data for ASIN ${audiobook.asin}: ${error instanceof Error ? error.message : 'Unknown error'}`);
   }
 
-  // Resolve the target shelf (multi-library routing). Stored on the audiobook so
-  // the organize step files the download into the right library path. Falls back
-  // to the global media_dir downstream when no shelf matches.
-  const shelf = await resolveRequestShelf({
+  let audiobookRecord = await prisma.audiobook.findFirst({
+    where: { audibleAsin: audiobook.asin },
+  });
+
+  // Resolve the target shelf (multi-library routing): the chosen one, the one saved on the book, else by
+  // language and audience. Stored on the audiobook so the organize step files the download into the right
+  // library path. With several shelves and none matching, the request waits for an admin to choose one.
+  const shelf = await resolveShelfForSavedBook({
     asin: audiobook.asin,
     title: audiobook.title,
-    language: bookLanguage,
-    genres: bookGenres,
+    saved: audiobookRecord,
+    details: async () => ({ language: bookLanguage, genres: bookGenres }),
     shelfOverride,
     force: forceShelfOverride,
   });
   if (!shelf.ok) return { success: false, reason: shelf.reason, message: shelf.message };
-  const { shelfMediaPath, shelfLibraryId } = shelf;
 
   // Cover: a user's request takes the looked-up cover, else a sent Audible image (or cached thumbnail), else none
   const safeCoverArtUrl = automatic
     ? sanitizeCoverArtUrl(audiobook.coverArtUrl)
     : coverForRequestedBook(lookedUp, audiobook.coverArtUrl);
 
-  // Find or create audiobook record
-  let audiobookRecord = await prisma.audiobook.findFirst({
-    where: { audibleAsin: audiobook.asin },
-  });
-
+  // Create the audiobook record, or refresh the existing one
   if (!audiobookRecord) {
     audiobookRecord = await prisma.audiobook.create({
       data: {
@@ -194,8 +193,7 @@ export async function createRequestForUser(
         series,
         seriesPart,
         seriesAsin,
-        shelfMediaPath,
-        shelfLibraryId,
+        ...shelfColumns(shelf),
         status: 'requested',
       },
     });
@@ -213,8 +211,6 @@ export async function createRequestForUser(
     if (series) updates.series = series;
     if (seriesPart) updates.seriesPart = seriesPart;
     if (seriesAsin) updates.seriesAsin = seriesAsin;
-    if (shelfMediaPath) updates.shelfMediaPath = shelfMediaPath;
-    if (shelfLibraryId) updates.shelfLibraryId = shelfLibraryId;
 
     if (Object.keys(updates).length > 0) {
       audiobookRecord = await prisma.audiobook.update({
@@ -293,7 +289,10 @@ export async function createRequestForUser(
     return { success: false, reason: 'user_not_found', message: 'User not found' };
   }
 
-  const needsApproval = !(await resolveAutoApprove(user.role, user.autoApproveRequests));
+  // A book no shelf matches waits for an admin even when auto-approved: approving it takes the library
+  const needsShelfChoice = shelf.needsChoice === true && !accessRequest;
+  if (needsShelfChoice) logger.info(`"${audiobookRecord.title}" waits for an admin to choose its library`);
+  const needsApproval = needsShelfChoice || !(await resolveAutoApprove(user.role, user.autoApproveRequests));
 
   // Evaluate release-date gate (skip-unreleased-auto-search); admin approval applies the same check
   const releaseGateSkip = !needsApproval && !skipAutoSearch && !accessRequest && await shouldWaitForRelease(releaseDate);
@@ -310,6 +309,15 @@ export async function createRequestForUser(
     shouldTriggerSearch = false;
   } else {
     initialStatus = 'pending';
+  }
+
+  // The row is shared by every request for this book, so the shelf is saved only now that this request is
+  // accepted: a refused, duplicate or access request never moves a book that is under way or delivered
+  if (!accessRequest) {
+    const target = shelfColumns(shelf);
+    const changed = 'shelfLibraryId' in target
+      && (audiobookRecord.shelfLibraryId !== target.shelfLibraryId || audiobookRecord.shelfMediaPath !== target.shelfMediaPath);
+    if (changed) audiobookRecord = await prisma.audiobook.update({ where: { id: audiobookRecord.id }, data: target });
   }
 
   // Create the request (replacing a failed one keeps its blocklist and search terms)
@@ -399,7 +407,7 @@ export async function createRequestForUser(
 
 /** An access request's response row: flagged, without the library book's stored path, hash or item id. */
 function accessResponse<R extends { audiobook?: object | null }>(request: R) {
-  const audiobook = request.audiobook && { ...request.audiobook, filePath: undefined, filesHash: undefined, absItemId: undefined };
+  const audiobook = request.audiobook && { ...request.audiobook, filePath: undefined, shelfMediaPath: undefined, filesHash: undefined, absItemId: undefined };
   return { ...request, accessRequest: true, audiobook };
 }
 

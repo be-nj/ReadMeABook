@@ -11,6 +11,9 @@ import { prisma } from '@/lib/db';
 import { RMABLogger } from '@/lib/utils/logger';
 import { UNAPPROVED_STATUSES } from '@/lib/constants/request-statuses';
 import { audiobookToReport, type ReportMetadata } from '@/lib/services/reported-issue-book';
+import { getConfigService } from '@/lib/services/config.service';
+import { lookUpBookDetails } from '@/lib/services/request-book-details';
+import { configuredShelfOf, resolveShelfForSavedBook, shelfColumns } from '@/lib/services/request-shelf';
 import { ReportedIssueError } from '@/lib/services/reported-issue-error';
 
 const logger = RMABLogger.create('ReportedIssue');
@@ -126,6 +129,8 @@ export async function replaceAudiobook(
           absItemId: true,
           filePath: true,
           filesHash: true,
+          shelfMediaPath: true,
+          shelfLibraryId: true,
         },
       },
     },
@@ -140,6 +145,8 @@ export async function replaceAudiobook(
   }
 
   const audiobook = issue.audiobook;
+  // Read before the old content goes: afterwards nothing names the library that held the book
+  const shelf = await replacementShelf(audiobook);
 
   // Step 1: Find existing active request for this audiobook (never an access request: it owns no files, #624)
   const existingRequest = await prisma.request.findFirst({
@@ -208,6 +215,7 @@ export async function replaceAudiobook(
       ...(ebookStays ? {} : { filePath: null, fileFormat: null }),
       fileSizeBytes: null,
       filesHash: null,
+      ...shelf,
     },
   });
 
@@ -254,6 +262,43 @@ export async function replaceAudiobook(
 
   logger.info(`Issue ${issueId} resolved via replacement. New request: ${newRequest.id} (requester ${requester.userId === adminUserId ? 'the admin' : requester.userId})`);
   return { issue, request: newRequest };
+}
+
+/**
+ * Shelf columns for a replaced book (multi-library): the saved shelf, else the one of the library that
+ * holds the book now, else the one matching its language and audience. Never fails the replace.
+ */
+async function replacementShelf(book: {
+  title: string; audibleAsin: string | null; plexGuid: string | null; absItemId: string | null;
+  shelfMediaPath: string | null; shelfLibraryId: string | null;
+}) {
+  try {
+    const shelves = await getConfigService().getShelves();
+    if (shelves.length === 0 || configuredShelfOf(book, shelves)) return {};
+    const itemIds = [book.absItemId, book.plexGuid].filter((id): id is string => !!id);
+    const owner = await prisma.plexLibrary.findFirst({
+      where: {
+        plexLibraryId: { in: shelves.map((s) => s.libraryId) },
+        OR: [
+          ...(itemIds.length > 0 ? [{ plexGuid: { in: itemIds } }] : []),
+          ...(book.audibleAsin ? [{ asin: { equals: book.audibleAsin, mode: 'insensitive' as const } }] : []),
+        ],
+      },
+      select: { plexLibraryId: true },
+    });
+    const holder = owner ? { shelfLibraryId: owner.plexLibraryId } : null;
+    const asin = book.audibleAsin;
+    const shelf = await resolveShelfForSavedBook({
+      asin: asin ?? '',
+      title: book.title,
+      saved: holder,
+      details: async () => (asin ? lookUpBookDetails(asin, { fillSeries: false }) : null),
+    });
+    return shelf.ok ? shelfColumns(shelf) : {};
+  } catch (error) {
+    logger.warn(`Shelf of "${book.title}" could not be determined for its replacement: ${error instanceof Error ? error.message : String(error)}`);
+    return {};
+  }
 }
 
 type ReplacedRequest = {

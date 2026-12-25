@@ -11,6 +11,7 @@
 import { getAudibleService, type AudibleAudiobook } from './audible.service';
 import { deduplicateAndCollectGroups } from '../utils/deduplicate-audiobooks';
 import { normalizePosition } from '../utils/series-volume';
+import type { AudibleRegion } from '../types/audible';
 import { RMABLogger } from '../utils/logger';
 import {
   catalogBudget, isAbort, isTransient, SERIES_CACHE_MAX_ENTRIES, SERIES_CACHE_TTL_MS, SERIES_FILL_COOLDOWN_MS,
@@ -60,11 +61,11 @@ function mergeCandidates(rows: AudibleAudiobook[], linked: ReadonlySet<string>):
 }
 
 /** One batch call for up to CHUNK_SIZE ASINs; throws on failure */
-async function fetchPositions(asins: string[], seriesAsin: string, region: string): Promise<void> {
+async function fetchPositions(asins: string[], seriesAsin: string, region: string, store?: AudibleRegion): Promise<void> {
   const budget = catalogBudget(DEADLINE_MS);
   try {
     const params = { asins: asins.join(','), num_results: asins.length, response_groups: 'series' };
-    const { data: response } = await getAudibleService().fetch(
+    const { data: response } = await getAudibleService(store).fetch(
       CATALOG_PRODUCTS, { params, signal: budget.signal, timeout: DEADLINE_MS }, { catalog: true });
     const products = (response?.data as { products?: Array<{ asin?: string; series?: CatalogSeriesEntry[] }> } | undefined)?.products;
     const byAsin = new Map((Array.isArray(products) ? products : []).map((p) => [p?.asin, p]));
@@ -77,11 +78,11 @@ async function fetchPositions(asins: string[], seriesAsin: string, region: strin
   }
 }
 
-async function fill(rows: AudibleAudiobook[], seriesAsin: string, linked: ReadonlySet<string>): Promise<AudibleAudiobook[]> {
+async function fill(rows: AudibleAudiobook[], seriesAsin: string, linked: ReadonlySet<string>, store?: AudibleRegion): Promise<AudibleAudiobook[]> {
   const candidates = mergeCandidates(rows, linked);
   if (candidates.length === 0) return rows;
 
-  const region = getAudibleService().getRegion();
+  const region = getAudibleService(store).getRegion();
   const missing = candidates.filter((asin) => !cached(keyOf(region, seriesAsin, asin)));
   if (missing.length > 0 && Date.now() < pausedUntil) {
     logger.debug(`Series positions for ${seriesAsin} skipped: Audible catalog lookups are paused`);
@@ -89,7 +90,7 @@ async function fill(rows: AudibleAudiobook[], seriesAsin: string, linked: Readon
     for (let i = 0; i < missing.length; i += CHUNK_SIZE) {
       const chunk = missing.slice(i, i + CHUNK_SIZE);
       try {
-        await fetchPositions(chunk, seriesAsin, region);
+        await fetchPositions(chunk, seriesAsin, region, store);
       } catch (caught) {
         const error = (caught ?? {}) as FetchError;
         if (!isTransient(error)) {
@@ -117,13 +118,14 @@ async function fill(rows: AudibleAudiobook[], seriesAsin: string, linked: Readon
 
 /**
  * Fill missing positions on series page rows (all stamped with `seriesAsin`). `linked`: ASINs a work
- * links to another row in view (the heal's lookup). No call when no unlabelled row is a candidate. Never throws.
+ * links to another row in view (the heal's lookup). `store`: the store the page came from
+ * (the global one when omitted). No call when no unlabelled row is a candidate. Never throws.
  */
 export async function fillSeriesPositions(
-  rows: AudibleAudiobook[], seriesAsin: string, linked: ReadonlySet<string> = new Set(),
+  rows: AudibleAudiobook[], seriesAsin: string, linked: ReadonlySet<string> = new Set(), store?: AudibleRegion,
 ): Promise<AudibleAudiobook[]> {
   try {
-    return await fill(rows, seriesAsin, linked);
+    return await fill(rows, seriesAsin, linked, store);
   } catch (error) {
     logger.warn(`Series positions for ${seriesAsin} skipped: ${error instanceof Error ? error.message : String(error)}`);
     return rows;

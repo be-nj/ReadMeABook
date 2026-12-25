@@ -4,13 +4,13 @@
  *
  * Lets admins browse server directories for manual import: audio files for an
  * audiobook import, ebook files for an ebook import (`type=ebook`).
- * Restricted to download_dir and media_dir roots only.
+ * Restricted to the import roots (download_dir, media_dir, shelf folders, /bookdrop).
  */
 
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth, requireAdmin, AuthenticatedRequest } from '@/lib/middleware/auth';
-import { prisma } from '@/lib/db';
 import { RMABLogger } from '@/lib/utils/logger';
+import { getImportRoots, isInImportRoots, normalizeImportPath } from '@/lib/utils/import-roots';
 import { AUDIO_EXTENSIONS } from '@/lib/constants/audio-formats';
 import { resolveDiscBook } from '@/lib/utils/disc-layout-fs';
 import { isEbookFile } from '@/lib/utils/import-inventory';
@@ -22,43 +22,11 @@ interface DirectoryEntry {
   type: 'directory';
 }
 
-/**
- * Load allowed root directories from Configuration table.
- */
-const BOOKDROP_PATH = '/bookdrop';
-
-async function getAllowedRoots(): Promise<{ downloadDir: string | null; mediaDir: string | null; bookdropExists: boolean }> {
-  const downloadDirConfig = await prisma.configuration.findUnique({
-    where: { key: 'download_dir' },
-  });
-  const mediaDirConfig = await prisma.configuration.findUnique({
-    where: { key: 'media_dir' },
-  });
-
-  let bookdropExists = false;
-  try {
-    const fs = await import('fs/promises');
-    const stat = await fs.stat(BOOKDROP_PATH);
-    bookdropExists = stat.isDirectory();
-  } catch {
-    /* not mounted */
-  }
-
-  return {
-    downloadDir: downloadDirConfig?.value || null,
-    mediaDir: mediaDirConfig?.value || null,
-    bookdropExists,
-  };
-}
-
-/**
- * Check if a normalized path is within one of the allowed roots.
- */
-function isPathAllowed(normalizedPath: string, roots: string[]): boolean {
-  return roots.some(
-    (root) => normalizedPath === root || normalizedPath.startsWith(root + '/')
-  );
-}
+const ROOT_TILES = {
+  download: { name: 'Downloads', icon: 'download' },
+  media: { name: 'Media Library', icon: 'library' },
+  bookdrop: { name: 'Book Drop', icon: 'bookdrop' },
+} as const;
 
 export async function GET(request: NextRequest) {
   return requireAuth(request, async (req: AuthenticatedRequest) => {
@@ -67,7 +35,7 @@ export async function GET(request: NextRequest) {
         const pathModule = await import('path');
         const fs = await import('fs/promises');
 
-        const { downloadDir, mediaDir, bookdropExists } = await getAllowedRoots();
+        const importRoots = await getImportRoots();
         const requestedPath = request.nextUrl.searchParams.get('path');
         const type = request.nextUrl.searchParams.get('type') ?? 'audiobook';
         if (type !== 'audiobook' && type !== 'ebook') {
@@ -76,16 +44,12 @@ export async function GET(request: NextRequest) {
 
         // No path param: return root directories
         if (!requestedPath) {
-          const roots: Array<{ name: string; path: string; icon: string }> = [];
-          if (downloadDir) {
-            roots.push({ name: 'Downloads', path: downloadDir, icon: 'download' });
-          }
-          if (mediaDir) {
-            roots.push({ name: 'Media Library', path: mediaDir, icon: 'library' });
-          }
-          if (bookdropExists) {
-            roots.push({ name: 'Book Drop', path: BOOKDROP_PATH, icon: 'bookdrop' });
-          }
+          // A shelf's folder gets a tile of its own when no other root leads to it
+          const roots = importRoots
+            .filter((root) => root.kind !== 'shelf' || !isInImportRoots(root.resolved, importRoots.filter((other) => other !== root)))
+            .map((root) => root.kind === 'shelf'
+              ? { name: pathModule.basename(root.resolved), path: root.path, icon: 'library' }
+              : { ...ROOT_TILES[root.kind], path: root.path });
 
           if (roots.length === 0) {
             return NextResponse.json(
@@ -99,15 +63,10 @@ export async function GET(request: NextRequest) {
 
         // Path param provided: browse that directory
         // Normalize to forward slashes and resolve
-        const normalizedPath = pathModule.resolve(requestedPath).replace(/\\/g, '/');
+        const normalizedPath = normalizeImportPath(requestedPath);
+        const allowedRoots = importRoots.map((root) => root.resolved);
 
-        // Build list of allowed roots (normalized)
-        const allowedRoots: string[] = [];
-        if (downloadDir) allowedRoots.push(pathModule.resolve(downloadDir).replace(/\\/g, '/'));
-        if (mediaDir) allowedRoots.push(pathModule.resolve(mediaDir).replace(/\\/g, '/'));
-        if (bookdropExists) allowedRoots.push(pathModule.resolve(BOOKDROP_PATH).replace(/\\/g, '/'));
-
-        if (!isPathAllowed(normalizedPath, allowedRoots)) {
+        if (!isInImportRoots(normalizedPath, importRoots)) {
           logger.warn(`Access denied: ${normalizedPath} is outside allowed directories`);
           return NextResponse.json(
             { error: 'Access denied: path outside allowed directories' },

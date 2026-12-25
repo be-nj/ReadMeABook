@@ -38,10 +38,11 @@ const fetchWithAuthMock = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/utils/api', async (importOriginal) => ({ ...(await importOriginal<object>()), fetchWithAuth: fetchWithAuthMock }));
 vi.mock('next/image', () => ({ __esModule: true, default: () => null }));
 
-async function openManualImport(props: Record<string, unknown>) {
+async function openManualImport(props: Record<string, unknown>, pickShelf?: string) {
   const { AudiobookDetailsModal } = await import('@/components/audiobooks/AudiobookDetailsModal');
   render(<AudiobookDetailsModal asin="ASIN123" isOpen onClose={vi.fn()} isAvailable={false} {...props} />);
   await act(async () => {});
+  if (pickShelf) fireEvent.change(screen.getByLabelText('File into library'), { target: { value: pickShelf } });
   fireEvent.click(screen.getByTitle('Manual Import'));
   return screen.getByTestId('manual-import');
 }
@@ -68,11 +69,11 @@ describe('AudiobookDetailsModal Manual Import', () => {
     fetchWithAuthMock.mockResolvedValue({
       ok: true,
       json: async () => ({
-        shelves: [{ libraryId: 'en-lib', label: 'English', region: 'us', audience: 'adult', mediaPath: '/m/en', isPrimary: true }],
-        resolved: { libraryId: 'en-lib', mediaPath: '/m/en' }, reason: null, language: 'en', audience: 'adult',
+        shelves: [{ libraryId: 'en-lib', label: 'English', audience: 'adult' }, { libraryId: 'de-lib', label: 'German', audience: 'adult' }],
+        resolved: { libraryId: 'de-lib' }, reason: null, language: 'en', audience: 'adult',
       }),
     });
-    const browser = await openManualImport({ region: 'us' });
+    const browser = await openManualImport({ region: 'us' }, 'en-lib');
     expect(browser).toHaveAttribute('data-region', 'us');
     expect(browser).toHaveAttribute('data-shelf', JSON.stringify({ shelfLibraryId: 'en-lib' }));
   });

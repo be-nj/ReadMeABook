@@ -8,6 +8,7 @@
 
 import { prisma } from '../db';
 import { RMABLogger } from '../utils/logger';
+import { shelfHomeStore } from '../services/shelf-home-store';
 import { getLibraryService } from '../services/library';
 import type { LibraryItem } from '../services/library/ILibraryService';
 import { getThumbnailCacheService } from '../services/thumbnail-cache.service';
@@ -87,12 +88,22 @@ export async function processPlexRecentlyAddedCheck(payload: PlexRecentlyAddedPa
     // Fetch top 10 recently added items per library using abstraction layer
     const recentItems: LibraryItem[] = [];
     const libraryOf = new Map<LibraryItem, string>();
+    // One library that can't be read leaves the others alone; the check fails only when none could be
+    let readable = 0;
+    let lastError: unknown;
     for (const libraryId of libraryIds) {
-      for (const item of await libraryService.getRecentlyAdded(libraryId, 10)) {
-        recentItems.push(item);
-        libraryOf.set(item, libraryId);
+      try {
+        for (const item of await libraryService.getRecentlyAdded(libraryId, 10)) {
+          recentItems.push(item);
+          libraryOf.set(item, libraryId);
+        }
+        readable++;
+      } catch (error) {
+        lastError = error;
+        logger.warn(`Recently added items of library ${libraryId} could not be read: ${error instanceof Error ? error.message : 'Unknown error'}`);
       }
     }
+    if (readable === 0 && lastError) throw lastError;
 
     logger.info(`Found ${recentItems.length} recently added items`);
 
@@ -181,7 +192,10 @@ export async function processPlexRecentlyAddedCheck(payload: PlexRecentlyAddedPa
     // from the match response now (#287), before requests are matched below
     if (backendMode === 'audiobookshelf') {
       const { matchItemsWithoutAsin } = await import('../services/audiobookshelf/match-missing-asins');
-      await matchItemsWithoutAsin(recentItems, logger, 'recent items');
+      for (const libraryId of libraryIds) {
+        const items = recentItems.filter((item) => libraryOf.get(item) === libraryId);
+        if (items.length > 0) await matchItemsWithoutAsin(items, logger, 'recent items', await shelfHomeStore(libraryId));
+      }
     }
 
     // Match all non-terminal audiobook requests (ASIN; ABS: delivered books by path/hash)

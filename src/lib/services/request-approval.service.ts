@@ -20,6 +20,7 @@ import { RMABLogger } from '@/lib/utils/logger';
 import { errorForLog } from '@/lib/utils/zod-validation';
 import { chooseApprovalPick } from './request-approval-selection';
 import { approveAccessRequest } from './request-approval-access';
+import { resolveApprovalShelf, type ApprovalShelfChoice } from './request-approval-shelf';
 import {
   claimFromApproval,
   claimWasKept,
@@ -39,6 +40,8 @@ export interface ApprovalInput {
   adminId: string;
   /** Web only: a release the admin picked in interactive search. */
   adminSelectedTorrent?: unknown;
+  /** The library for a request that waits for one (no shelf matched its book). */
+  shelf?: ApprovalShelfChoice;
   via: 'web' | 'discord' | 'api_token';
 }
 
@@ -65,7 +68,9 @@ export type ApprovalResult =
   /** The release source could not be reached; nothing changed (try again). */
   | { ok: false; code: 'source_unavailable'; error: string }
   /** The admin's own pick cannot be used. */
-  | { ok: false; code: 'pick_rejected'; message: string };
+  | { ok: false; code: 'pick_rejected'; message: string }
+  /** No library matches the book and none was chosen, or the chosen one is for a younger audience; nothing changed. */
+  | { ok: false; code: 'shelf_required' | 'unsafe_shelf'; message: string };
 
 /** Release day as shown on the request card ("May 5, 2027"; UTC day, like the gate) */
 export function formatReleaseDay(releaseDate: Date | null): string {
@@ -126,9 +131,13 @@ async function approve(existing: ApprovalRequest, input: ApprovalInput): Promise
     }
     // normal: the book left the library; approved like any other request below (its claim clears the flag)
   }
+  const shelf = await resolveApprovalShelf(existing, input.shelf ?? {});
+  if (!shelf.ok) return shelf;
   const pick = await chooseApprovalPick(existing, input.adminSelectedTorrent);
   if (pick.kind === 'unavailable') return { ok: false, code: 'source_unavailable', error: pick.error };
   if (pick.kind === 'rejected') return { ok: false, code: 'pick_rejected', message: pick.message };
+
+  await shelf.save();
 
   const isEbook = existing.type === 'ebook';
   if (pick.kind === 'download') {

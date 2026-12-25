@@ -10,8 +10,7 @@ import { getProwlarrService } from '@/lib/integrations/prowlarr.service';
 import { rankTorrents } from '@/lib/utils/ranking-algorithm';
 import { groupIndexersByCategories, getGroupDescription } from '@/lib/utils/indexer-grouping';
 import { addGroupSearch, logSearchSummary, newSearchStats, recordFailure, searchFailureSummary } from '@/lib/utils/indexer-search-failures';
-import { getLanguageForRegion } from '@/lib/constants/language-config';
-import type { AudibleRegion } from '@/lib/types/audible';
+import { getBookSearchContext } from '@/lib/services/book-search-context';
 import { RMABLogger } from '@/lib/utils/logger';
 import { denyWithoutInteractiveSearchAccess } from '@/lib/middleware/interactive-search-access';
 import { stripProwlarrKeyFromResults } from '@/lib/services/download-selection-guard';
@@ -193,27 +192,11 @@ export async function POST(
         });
       }
 
-      // Fetch runtime from Audnexus if ASIN available (for size-based scoring)
-      let durationMinutes: number | undefined;
-      if (requestRecord.audiobook.audibleAsin) {
-        try {
-          const { getAudibleService } = await import('@/lib/integrations/audible.service');
-          const audibleService = getAudibleService();
-          const runtime = await audibleService.getRuntime(requestRecord.audiobook.audibleAsin);
-          if (runtime) {
-            durationMinutes = runtime;
-            logger.info(`Fetched runtime: ${runtime} minutes for ASIN ${requestRecord.audiobook.audibleAsin}`);
-          } else {
-            logger.debug(`No runtime found for ASIN ${requestRecord.audiobook.audibleAsin}`);
-          }
-        } catch (error) {
-          logger.debug(`Failed to fetch runtime for ASIN ${requestRecord.audiobook.audibleAsin}: ${error instanceof Error ? error.message : 'Unknown error'}`);
-        }
-      }
-
-      // Get language-specific stop words for ranking
-      const region = await configService.getAudibleRegion() as AudibleRegion;
-      const langConfig = getLanguageForRegion(region);
+      // Runtime (size-based scoring) and language from the book's own store
+      const { durationMinutes, langConfig } = await getBookSearchContext({
+        asin: requestRecord.audiobook.audibleAsin,
+        shelfLibraryId: requestRecord.audiobook.shelfLibraryId,
+      });
 
       // Rank torrents using the ranking algorithm with indexer priorities and flag configs
       // Use searchTitle for ranking so custom search terms and search bar overrides are respected

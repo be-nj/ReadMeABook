@@ -209,6 +209,26 @@ describe('assertSafeLibraryDelete', () => {
     expect(await refusal(assertSafeLibraryDelete(missing, { id: 'b', filePath: missing, filesHash: 'h' }))).toContain('no stored book folder exists');
   });
 
+  it("checks the mount of the shelf holding the book, not of another shelf (multi-library)", async () => {
+    const shelf = path.join(root, 'media-de');
+    write(path.join(shelf, '.placeholder'));
+    const configured = prismaMock.configuration.findUnique.getMockImplementation()!;
+    prismaMock.configuration.findUnique.mockImplementation(async (args: { where: { key: string } }) =>
+      args.where.key === 'audiobookshelf.shelves' ? { value: JSON.stringify([{ libraryId: 'en', mediaPath: media }, { libraryId: 'de', mediaPath: shelf }]) } : configured(args)
+    );
+    const missing = path.join(shelf, 'Autor', 'Weg');
+    const book = { id: 'b', filePath: missing, filesHash: 'h' };
+    const english = { id: 'book-2', title: 'English', filePath: titleFolder('Other/Book').dir };
+
+    // The other German book is missing too: that share is probably not mounted, whatever the English one shows
+    otherBooks = [english, { id: 'book-3', title: 'Deutsch', filePath: path.join(shelf, 'Autor', 'Auch weg') }];
+    expect(await refusal(assertSafeLibraryDelete(missing, book))).toContain('no stored book folder exists');
+
+    write(path.join(shelf, 'Autor', 'Da', 'Da.m4b'));
+    otherBooks = [english, { id: 'book-3', title: 'Deutsch', filePath: path.join(shelf, 'Autor', 'Da') }];
+    await expect(assertSafeLibraryDelete(missing, book)).resolves.toMatchObject({ exists: false });
+  });
+
   it('refuses a file, an empty path, and fails closed when the roots cannot be read', async () => {
     const file = path.join(media, 'Author', 'Book.m4b');
     write(file);

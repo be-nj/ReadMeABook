@@ -131,6 +131,8 @@ export function AudiobookDetailsModal({
   // Display only (#325): the library's edition when it differs; actions below keep `asin` and `audiobook`
   const library = useLibraryEdition(asin, libraryAsin, isOpen);
   const shown = library.libraryBook ?? audiobook;
+  // Series ASINs are store-specific like book ASINs
+  const seriesStore = shown?.region ?? region ?? audiobook?.region;
   const shownAsin = library.libraryBook ? library.libraryAsin ?? asin : asin;
   const isLoading = isLoadingRequested || library.isLoading;
   const { createRequest, isLoading: isRequesting } = useCreateRequest();
@@ -165,13 +167,17 @@ export function AudiobookDetailsModal({
   const { setExplicit: saveExplicitMark } = useSetExplicit();
 
   // Multi-library shelf routing preview + override for the request dialog.
-  type ShelfOption = { libraryId: string; label: string; region: string; audience: string; mediaPath: string; isPrimary: boolean };
+  type ShelfOption = { libraryId: string; label: string; audience: string };
   const [shelfOptions, setShelfOptions] = useState<ShelfOption[]>([]);
   const [shelfReason, setShelfReason] = useState<string | null>(null);
   const [selectedShelf, setSelectedShelf] = useState<string>('');
+  // Only a shelf the user picked is sent; an untouched preselection leaves the routing to the server
+  const [shelfTouched, setShelfTouched] = useState(false);
   // Detected audience of the book itself (from the routing preview) + admin force.
   const [bookAudience, setBookAudience] = useState<string>('adult');
   const [forceOverride, setForceOverride] = useState(false);
+  // The server's reason for refusing the chosen shelf (e.g. the audience could not be looked up)
+  const [shelfRefusal, setShelfRefusal] = useState<string | null>(null);
 
   // Audience tiers: filing into a shelf for a younger audience than the book is
   // a "downgrade" (e.g. an adult title into a kids library) — blocked unless an
@@ -179,14 +185,18 @@ export function AudiobookDetailsModal({
   const AUDIENCE_RANK: Record<string, number> = { kids: 0, teen: 1, adult: 2 };
   const selectedShelfAudience = shelfOptions.find((s) => s.libraryId === selectedShelf)?.audience;
   const isDowngrade =
+    shelfTouched &&
     !!selectedShelfAudience &&
-    AUDIENCE_RANK[selectedShelfAudience] < (AUDIENCE_RANK[bookAudience] ?? 2);
+    (!!shelfRefusal || AUDIENCE_RANK[selectedShelfAudience] < (AUDIENCE_RANK[bookAudience] ?? 2));
   const isAdmin = user?.role === 'admin';
   // Block the request when a non-admin picks a downgrade, or an admin hasn't forced it.
   const downgradeBlocked = isDowngrade && (!isAdmin || !forceOverride);
 
-  // Sent with a new request (plain or from Interactive Search) and with a manual import
-  const shelfChoice = selectedShelf
+  // No shelf matches the book: a new request waits until the user picks one (no cross-language fallback)
+  const needsShelfChoice = shelfOptions.length > 0 && !selectedShelf;
+
+  // Sent with a request (plain or from Interactive Search) and with a manual import
+  const shelfChoice = shelfTouched && selectedShelfAudience
     ? { shelfLibraryId: selectedShelf, ...(isDowngrade && isAdmin && forceOverride ? { forceShelfOverride: true } : {}) }
     : undefined;
 
@@ -207,10 +217,15 @@ export function AudiobookDetailsModal({
   // dialog can show where the book will be filed and offer an override. Only
   // shown when more than one shelf is configured (single shelf = nothing to pick).
   useEffect(() => {
-    if (!isOpen || !asin || !status.canRequest || hideRequestActions) {
-      setShelfOptions([]);
-      return;
-    }
+    // Nothing carries over from an earlier opening while the new preview loads, or if it fails
+    setShelfOptions([]);
+    setSelectedShelf('');
+    setShelfTouched(false);
+    setShelfReason(null);
+    setBookAudience('adult');
+    setForceOverride(false);
+    setShelfRefusal(null);
+    if (!isOpen || !asin || !user || !status.canRequest || hideRequestActions) return;
     let cancelled = false;
     (async () => {
       try {
@@ -219,14 +234,11 @@ export function AudiobookDetailsModal({
         const data = await res.json();
         if (cancelled) return;
         const opts: ShelfOption[] = data.shelves || [];
-        setShelfOptions(opts.length > 1 ? opts : []);
+        if (opts.length < 2) return;
+        setShelfOptions(opts);
         setShelfReason(data.reason ?? null);
         setBookAudience(data.audience || 'adult');
-        setForceOverride(false);
-        // Default selection: the auto-resolved shelf, else the primary, else none.
-        const resolvedId: string =
-          data.resolved?.libraryId || opts.find((s) => s.isPrimary)?.libraryId || '';
-        setSelectedShelf(resolvedId);
+        setSelectedShelf(data.resolved?.libraryId || '');
       } catch {
         // Non-fatal: the request still works with automatic routing.
       }
@@ -234,7 +246,8 @@ export function AudiobookDetailsModal({
     return () => {
       cancelled = true;
     };
-  }, [isOpen, asin, region, status.canRequest, hideRequestActions]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only whether someone is logged in matters
+  }, [isOpen, asin, region, !!user, status.canRequest, hideRequestActions]);
 
   // Advance the existing request via select-torrent (instead of creating a new one)
   // only when the viewer owns the request, or is admin, AND the status is one we route on.
@@ -295,6 +308,11 @@ export function AudiobookDetailsModal({
       setTimeout(onClose, 1500);
       onRequestSuccess?.();
     } catch (err) {
+      if (err instanceof Error && (err as { code?: string }).code === 'UnsafeAudienceOverride') {
+        setForceOverride(false);
+        setShelfRefusal(err.message);
+        return;
+      }
       showNotification(err instanceof Error ? err.message : 'Failed to create request', 'error');
     }
   };
@@ -570,7 +588,7 @@ export function AudiobookDetailsModal({
                     <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
                       {shown.seriesAsin ? (
                         <Link
-                          href={`/series/${shown.seriesAsin}`}
+                          href={`/series/${shown.seriesAsin}${seriesStore ? `?region=${encodeURIComponent(seriesStore)}` : ''}`}
                           onClick={(e) => {
                             e.stopPropagation();
                             onClose();
@@ -690,7 +708,7 @@ export function AudiobookDetailsModal({
                   <div>
                     <p className="text-gray-500 dark:text-gray-400">Source</p>
                     <a
-                      href={`${audibleBaseUrl}/pd/${shownAsin}`}
+                      href={`${library.libraryBook ? library.audibleBaseUrl : audibleBaseUrl}/pd/${shownAsin}`}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="inline-flex items-center gap-1 text-orange-600 dark:text-orange-400 hover:underline"
@@ -800,10 +818,10 @@ export function AudiobookDetailsModal({
                   id="shelf-route-select"
                   aria-label="File into library"
                   value={selectedShelf}
-                  onChange={(e) => setSelectedShelf(e.target.value)}
+                  onChange={(e) => { setSelectedShelf(e.target.value); setShelfTouched(true); setForceOverride(false); setShelfRefusal(null); }}
                   className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
                 >
-                  {shelfReason && <option value="">Select a library…</option>}
+                  {(shelfReason || !selectedShelf) && <option value="">Select a library…</option>}
                   {shelfOptions.map((s) => (
                     <option key={s.libraryId} value={s.libraryId}>
                       {s.label}
@@ -818,8 +836,12 @@ export function AudiobookDetailsModal({
                 {isDowngrade && (
                   <div className="mt-2 rounded-lg border border-amber-300 dark:border-amber-700/60 bg-amber-50 dark:bg-amber-900/20 px-3 py-2">
                     <p className="text-xs text-amber-700 dark:text-amber-300">
-                      This looks like a <strong>{bookAudience}</strong> title — filing it into a{' '}
-                      <strong>{selectedShelfAudience}</strong> library is not recommended.
+                      {shelfRefusal ?? (
+                        <>
+                          This looks like a <strong>{bookAudience}</strong> title — filing it into a{' '}
+                          <strong>{selectedShelfAudience}</strong> library is not recommended.
+                        </>
+                      )}
                     </p>
                     {isAdmin ? (
                       <label className="mt-2 flex items-center gap-2 text-xs text-amber-800 dark:text-amber-200 cursor-pointer">
@@ -852,7 +874,7 @@ export function AudiobookDetailsModal({
                 ) : status.canRequest ? (
                   <button
                     onClick={handleRequest}
-                    disabled={isRequesting || !user || downgradeBlocked}
+                    disabled={isRequesting || !user || downgradeBlocked || needsShelfChoice}
                     className="w-full py-3 px-4 rounded-xl font-semibold text-white bg-blue-600 hover:bg-blue-700 active:scale-[0.98] transition-all disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     {isRequesting ? (
@@ -896,7 +918,7 @@ export function AudiobookDetailsModal({
               {!isAvailable && status.type !== 'available' && !accessRequest && (user?.role === 'admin' || user?.permissions?.interactiveSearch !== false) && (
                 <button
                   onClick={handleInteractiveSearch}
-                  disabled={!user || (!isEbookRequest && !advanceRequestId && downgradeBlocked)}
+                  disabled={!user || (!isEbookRequest && (downgradeBlocked || (!advanceRequestId && needsShelfChoice)))}
                   className="p-3 rounded-xl bg-purple-100 dark:bg-purple-900/30 text-purple-600 dark:text-purple-400 hover:bg-purple-200 dark:hover:bg-purple-900/50 transition-colors disabled:opacity-50"
                   title="Interactive Search"
                 >

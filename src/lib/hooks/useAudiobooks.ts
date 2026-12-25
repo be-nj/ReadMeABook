@@ -98,11 +98,14 @@ export function useSearch(query: string, filters: SearchFilters = {}, scope: Sea
   const params = search && `${search}${scopeParam}`;
   const prevParamsRef = useRef(params);
 
-  const { data, error, size, setSize, isLoading, isValidating } = useSWRInfinite(
+  const { data, error, size, setSize, isLoading, isValidating, mutate } = useSWRInfinite(
     (pageIndex, prevPageData) => {
       if (!params) return null;
       if (pageIndex > 0 && !prevPageData?.hasMore) return null;
-      return `/api/audiobooks/search?${params}&page=${pageIndex + 1}`;
+      // A store that did not answer stays out until the search is repeated: see the route
+      const missing: string[] = prevPageData?.failedRegions ?? [];
+      const without = missing.length > 0 ? `&without=${encodeURIComponent(missing.join(','))}` : '';
+      return `/api/audiobooks/search?${params}&page=${pageIndex + 1}${without}`;
     },
     authenticatedFetcher,
     {
@@ -142,6 +145,10 @@ export function useSearch(query: string, filters: SearchFilters = {}, scope: Sea
     if (skippingEmptyPage && loadedPages === size && !isValidating) setSize(loadedPages + 1);
   }, [skippingEmptyPage, loadedPages, size, isValidating, setSize]);
 
+  const retry = useCallback(() => {
+    void mutate();
+  }, [mutate]);
+
   const loadMore = useCallback(() => {
     setUserPages({ params, pages: size + 1 });
     setSize(prev => prev + 1);
@@ -155,6 +162,10 @@ export function useSearch(query: string, filters: SearchFilters = {}, scope: Sea
     isLoadingMore: isLoadingMore || skippingEmptyPage,
     loadMore,
     error,
+    /** Audible stores whose books are missing because they did not answer */
+    failedRegions: (data?.[data.length - 1]?.failedRegions ?? []) as string[],
+    isRetrying: !!data && isValidating,
+    retry,
     /** Set only while the admin language filter is on */
     filterLanguage,
     hiddenCount,

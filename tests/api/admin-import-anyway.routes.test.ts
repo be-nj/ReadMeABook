@@ -38,6 +38,7 @@ describe('POST /api/admin/requests/[id]/import-anyway', () => {
   it('imports the held download without checking it again', async () => {
     expect((await post()).status).toBe(200);
     expect(jobQueueMock.addOrganizeJob).toHaveBeenCalledWith('req-1', 'ab-1', '/downloads/Book.m4b', undefined, undefined, undefined, 'dh-1', { acceptEdition: true });
+    expect(prismaMock.downloadHistory.update.mock.calls).toEqual([[{ where: { id: 'dh-1' }, data: { editionAccepted: true } }]]);
   });
 
   it.each([
@@ -56,6 +57,7 @@ describe('POST /api/admin/requests/[id]/import-anyway', () => {
   it('holds the request again when the import could not be queued', async () => {
     jobQueueMock.addOrganizeJob.mockRejectedValue(new Error('redis down'));
     expect((await post()).status).toBe(500);
+    expect(prismaMock.downloadHistory.update).toHaveBeenLastCalledWith({ where: { id: 'dh-1' }, data: { editionAccepted: false } });
     expect(prismaMock.request.updateMany).toHaveBeenLastCalledWith({ where: { id: 'req-1', status: 'processing' }, data: { status: 'failed', errorMessage: MESSAGE } });
   });
 });

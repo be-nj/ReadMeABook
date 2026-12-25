@@ -34,6 +34,9 @@ interface MatchReviewStepProps {
   onCloseMatch: () => void;
   onChooseMatch: (index: number, candidate: MatchCandidate) => void;
   onUndoMatch: (index: number) => void;
+  /** The shelf the match dialog searches; '' = the primary one */
+  shelf: string;
+  onShelfChange: (libraryId: string) => void;
 }
 
 const CONTROL_BUTTON =
@@ -226,6 +229,8 @@ export function MatchReviewStep({
   onCloseMatch,
   onChooseMatch,
   onUndoMatch,
+  shelf,
+  onShelfChange,
 }: MatchReviewStepProps) {
   // Rows marked "same book" are held back: not counted, not sent
   const toImport = splitForImport(books).send;
@@ -359,6 +364,8 @@ export function MatchReviewStep({
           book={dialogBook}
           onChoose={(candidate) => onChooseMatch(dialogBook.index, candidate)}
           onClose={onCloseMatch}
+          shelf={shelf}
+          onShelfChange={onShelfChange}
           restoreFocus={() => changeButtons.current.get(dialogBook.index)?.focus()}
         />
       )}

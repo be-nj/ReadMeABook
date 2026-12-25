@@ -7,7 +7,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth, AuthenticatedRequest } from '@/lib/middleware/auth';
 import { prisma } from '@/lib/db';
 import { lookUpBookDetails } from '@/lib/services/request-book-details';
-import { resolveShelfForSavedBook } from '@/lib/services/request-shelf';
+import { resolveShelfForSavedBook, shelfColumns } from '@/lib/services/request-shelf';
+import { deliveredToDisabledLibrary } from '@/lib/services/owned-libraries';
 import { getConfigService } from '@/lib/services/config.service';
 import { RMABLogger } from '@/lib/utils/logger';
 import { shouldSkipAutoSearch } from '@/lib/utils/release-date';
@@ -88,7 +89,7 @@ async function handler(req: AuthenticatedRequest) {
           },
           select: { id: true, status: true },
         });
-        if (activeRequest) {
+        if (activeRequest && !(activeRequest.status === 'available' && (await deliveredToDisabledLibrary(recommendation.audnexusAsin!)))) {
           skipReason = 'alreadyRequested';
           logger.info(`"${recommendation.title}" already has a ${activeRequest.status} request; no request created`);
         } else {
@@ -156,16 +157,23 @@ async function handler(req: AuthenticatedRequest) {
           where: { audibleAsin: recommendation.audnexusAsin },
         });
 
-        // Target shelf (multi-library), kept when the book already has one. Without a chosen shelf it never refuses.
-        const shelf = await resolveShelfForSavedBook({
+        // One active audiobook request per user and book (ebook requests are separate). The book's saved
+        // shelf belongs to that request, so it is only set for a new one
+        const existingRequest = audiobook
+          ? await prisma.request.findFirst({
+              where: { userId, audiobookId: audiobook.id, type: 'audiobook', deletedAt: null },
+            })
+          : null;
+
+        // Target shelf (multi-library), kept when the book already has one. Without a chosen shelf it never
+        // refuses; a book no shelf matches waits for an admin to choose one
+        const shelf = existingRequest ? null : await resolveShelfForSavedBook({
           asin: recommendation.audnexusAsin,
           title: recommendation.title,
           saved: audiobook,
           details: async () => routing,
         });
-        const shelfFields = shelf.ok && (shelf.shelfMediaPath || shelf.shelfLibraryId)
-          ? { shelfMediaPath: shelf.shelfMediaPath, shelfLibraryId: shelf.shelfLibraryId }
-          : null;
+        const shelfFields = shelf?.ok ? shelfColumns(shelf) : {};
 
         // If not, create it with year and series
         if (!audiobook) {
@@ -185,7 +193,7 @@ async function handler(req: AuthenticatedRequest) {
             },
           });
           logger.debug(`Created audiobook ${audiobook.id} with year: ${year || 'none'}, series: ${series || 'none'}`);
-        } else if (year || series || seriesPart || shelfFields) {
+        } else if (year || series || seriesPart || Object.keys(shelfFields).length > 0) {
           // Always update year/series if we have them from Audnexus (even if audiobook already has them)
           audiobook = await prisma.audiobook.update({
             where: { id: audiobook.id },
@@ -198,16 +206,6 @@ async function handler(req: AuthenticatedRequest) {
           });
           logger.debug(`Updated audiobook ${audiobook.id} with year: ${year || 'unchanged'}, series: ${series || 'unchanged'}`);
         }
-
-        // Create request (if not already exists)
-        const existingRequest = await prisma.request.findFirst({
-          where: {
-            userId,
-            audiobookId: audiobook.id,
-            type: 'audiobook', // Only check audiobook requests (ebook requests are separate)
-            deletedAt: null, // Only check active requests
-          },
-        });
 
         if (!existingRequest) {
           // Check if request needs approval (same logic as POST /api/requests)
@@ -229,7 +227,9 @@ async function handler(req: AuthenticatedRequest) {
           }
 
           // Determine if approval is needed
-          if (user.role === 'admin') {
+          if (shelf?.ok && shelf.needsChoice) {
+            needsApproval = true;
+          } else if (user.role === 'admin') {
             // Admins always auto-approve
             needsApproval = false;
           } else {

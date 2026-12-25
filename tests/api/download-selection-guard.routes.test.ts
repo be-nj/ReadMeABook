@@ -36,6 +36,7 @@ vi.mock('@/lib/services/config.service', () => ({
     getMany: async () => ({ prowlarr_url: PROWLARR, prowlarr_api_key: 'test-prowlarr-key' }),
     get: async (key: string) => (key === 'ebook_sidecar_base_url' ? ANNAS : null),
     getAudibleRegion: async () => 'us',
+    getShelves: async () => [],
   }),
 }));
 vi.mock('@/lib/services/job-queue.service', () => ({ getJobQueueService: () => jobQueueMock }));

@@ -11,8 +11,7 @@ import { getProwlarrService } from '@/lib/integrations/prowlarr.service';
 import { rankTorrents } from '@/lib/utils/ranking-algorithm';
 import { groupIndexersByCategories, getGroupDescription } from '@/lib/utils/indexer-grouping';
 import { addGroupSearch, logSearchSummary, newSearchStats, recordFailure, searchFailureSummary } from '@/lib/utils/indexer-search-failures';
-import { getLanguageForRegion } from '@/lib/constants/language-config';
-import type { AudibleRegion } from '@/lib/types/audible';
+import { getBookSearchContext } from '@/lib/services/book-search-context';
 import { z } from 'zod';
 import { errorForLog, zodIssueDetails } from '@/lib/utils/zod-validation';
 import { RMABLogger } from '@/lib/utils/logger';
@@ -27,6 +26,7 @@ const SearchSchema = z.object({
   title: z.string(),
   author: z.string(),
   asin: z.string().optional(), // Optional ASIN for runtime-based size scoring
+  region: z.string().optional(), // Audible store the book was found in; an unknown one is ignored
   exactTitle: z.boolean().optional(), // the user edited the title: sent as given, no fallback queries (#316)
 });
 
@@ -50,7 +50,7 @@ export async function POST(request: NextRequest) {
       const bodyResult = await readJsonBody(req);
       if (!bodyResult.ok) return bodyResult.response;
       const body = bodyResult.data;
-      const { title, author, asin, exactTitle } = SearchSchema.parse(body);
+      const { title, author, asin, region, exactTitle } = SearchSchema.parse(body);
 
       // Get enabled indexers from configuration
       const { getConfigService } = await import('@/lib/services/config.service');
@@ -140,19 +140,9 @@ export async function POST(request: NextRequest) {
         });
       }
 
-      // Fetch runtime from Audnexus if ASIN provided (for size-based scoring/filtering)
-      let durationMinutes: number | undefined;
-      if (asin) {
-        const { getAudibleService } = await import('@/lib/integrations/audible.service');
-        const audibleService = getAudibleService();
-        const runtime = await audibleService.getRuntime(asin);
-        if (runtime) {
-          durationMinutes = runtime;
-          logger.info(`Fetched runtime: ${runtime} minutes for ASIN ${asin}`);
-        } else {
-          logger.debug(`No runtime found for ASIN ${asin}`);
-        }
-      }
+      // Runtime (size-based scoring/filtering) and language from the store the book was found in
+      const { durationMinutes, langConfig } = await getBookSearchContext({ asin, region });
+      if (asin) logger.info(durationMinutes ? `Fetched runtime: ${durationMinutes} minutes for ASIN ${asin}` : `No runtime found for ASIN ${asin}`);
 
       // Log filter info
       const sizeMBThreshold = 20;
@@ -161,10 +151,6 @@ export async function POST(request: NextRequest) {
       if (belowThreshold.length > 0) {
         logger.info(`Will filter ${belowThreshold.length} results < ${sizeMBThreshold} MB (likely ebooks)`);
       }
-
-      // Get language-specific stop words for ranking
-      const region = await configService.getAudibleRegion() as AudibleRegion;
-      const langConfig = getLanguageForRegion(region);
 
       // Rank torrents using the ranking algorithm with indexer priorities and flag configs
       // Note: rankTorrents now filters out results < 20 MB internally

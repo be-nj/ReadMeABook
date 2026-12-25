@@ -324,6 +324,29 @@ describe('AudiobookDetailsModal', () => {
     );
   });
 
+  it('an untouched preselection is not sent: the server routes the book', async () => {
+    fetchWithAuthMock.mockResolvedValue(shelfRouteResponse());
+    createRequestMock.mockResolvedValueOnce(undefined);
+    const { AudiobookDetailsModal } = await import('@/components/audiobooks/AudiobookDetailsModal');
+    render(<AudiobookDetailsModal asin="ASIN123" isOpen={true} onClose={vi.fn()} />);
+    await act(async () => {});
+    fireEvent.click(screen.getByRole('button', { name: 'Request Audiobook' }));
+    await act(async () => {});
+    expect(createRequestMock).toHaveBeenCalledWith(expect.objectContaining({ asin: 'ASIN123' }), { explicit: false });
+  });
+
+  it('a book no shelf matches can be requested only after a library is picked', async () => {
+    fetchWithAuthMock.mockResolvedValue(shelfRouteResponse({ resolved: null, reason: 'no-language-match', language: 'fr' }));
+    const { AudiobookDetailsModal } = await import('@/components/audiobooks/AudiobookDetailsModal');
+    render(<AudiobookDetailsModal asin="ASIN123" isOpen={true} onClose={vi.fn()} />);
+    await act(async () => {});
+    const select = screen.getByLabelText('File into library') as HTMLSelectElement;
+    expect(select.value).toBe('');
+    expect(screen.getByRole('button', { name: 'Request Audiobook' })).toBeDisabled();
+    fireEvent.change(select, { target: { value: 'en-lib' } });
+    expect(screen.getByRole('button', { name: 'Request Audiobook' })).not.toBeDisabled();
+  });
+
   it('hides the dropdown when only one shelf is configured', async () => {
     fetchWithAuthMock.mockResolvedValue(shelfRouteResponse({
       shelves: [{ libraryId: 'en-lib', label: 'Audiobooks', region: 'us', audience: 'adult', mediaPath: '/m/en', isPrimary: true }],

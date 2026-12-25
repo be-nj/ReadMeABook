@@ -42,7 +42,23 @@ export async function processBackfillRequesterTags(payload: BackfillRequesterTag
 
   const libraryService = await getLibraryService();
   const listedItems: LibraryItem[] = [];
-  for (const libraryId of libraryIds) listedItems.push(...(await libraryService.getLibraryItems(libraryId)));
+  const failedLibraryIds: string[] = [];
+  let lastError: unknown;
+  for (const libraryId of libraryIds) {
+    try {
+      listedItems.push(...(await libraryService.getLibraryItems(libraryId)));
+    } catch (error) {
+      lastError = error;
+      failedLibraryIds.push(libraryId);
+    }
+  }
+  if (failedLibraryIds.length === libraryIds.length) throw lastError;
+  if (failedLibraryIds.length > 0) {
+    logger.warn(
+      `Libraries not readable: ${failedLibraryIds.join(', ')} (${lastError instanceof Error ? lastError.message : String(lastError)}); ` +
+      'their items get no tags until requester tagging is switched off and on again'
+    );
+  }
   logger.info(`Backfilling requester tags over ${listedItems.length} library items`);
   const result = await applyItemMarks({
     deliveredBookIds: [],

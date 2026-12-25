@@ -186,11 +186,10 @@ export type ABSMatchOutcome =
  * @param itemId - The Audiobookshelf item ID
  * @param asin - Optional ASIN for direct Audible matching (100% accurate when provided)
  */
-export async function triggerABSItemMatch(itemId: string, asin?: string): Promise<ABSMatchOutcome> {
+export async function triggerABSItemMatch(itemId: string, asin?: string, shelfRegion?: AudibleRegion): Promise<ABSMatchOutcome> {
   try {
-    // Get configured Audible region to use correct ABS provider
-    const configService = getConfigService();
-    const region = await configService.getAudibleRegion();
+    // The shelf's store, else the configured Audible region, to use the correct ABS provider
+    const region = shelfRegion ?? await getConfigService().getAudibleRegion();
     const provider = mapRegionToABSProvider(region);
 
     const body: any = {

@@ -100,6 +100,6 @@ describe('request-with-torrent: shelf routing', () => {
     expect((await post()).status).toBe(201);
     getShelvesMock.mockRejectedValue(new Error('db down'));
     expect((await post()).status).toBe(201);
-    for (const [{ data }] of prismaMock.audiobook.create.mock.calls) expect(data).toMatchObject({ shelfLibraryId: null, shelfMediaPath: null });
+    for (const [{ data }] of prismaMock.audiobook.create.mock.calls) expect(data).not.toHaveProperty('shelfLibraryId');
   });
 });

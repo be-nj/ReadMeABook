@@ -44,6 +44,8 @@ vi.mock('@/lib/services/config.service', () => ({
   getConfigService: () => ({
     get: async (key: string) => (key === 'system.backend_mode' ? 'audiobookshelf' : key === 'ebook_annas_archive_enabled' ? 'true' : null),
     getBackendMode: async () => 'audiobookshelf',
+    isAudiobookshelfMode: async () => true,
+    getShelves: async () => [],
     getAudibleRegion: async () => 'us',
   }),
 }));

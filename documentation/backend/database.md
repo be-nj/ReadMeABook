@@ -21,6 +21,7 @@ PostgreSQL database storing users, audiobooks, requests, downloads, configuratio
     - `false` = Always require admin approval for this user's requests
 - **BookDate per-user preferences:**
   - `bookdate_library_scope` ('full'|'rated', default 'full') - Library scope for recommendations
+  - `bookdate_library_id` (string, nullable) - "Recommend from": one configured library; null = all
   - `bookdate_custom_prompt` (text, optional, max 1000 chars) - Custom preferences for AI
   - `bookdate_onboarding_complete` (bool, default false) - Whether user has completed BookDate onboarding
 - **Discord identity link (#231, groundwork: no bot yet):**
@@ -55,6 +56,7 @@ PostgreSQL database storing users, audiobooks, requests, downloads, configuratio
   - **File fields:** the audiobook organize writes `file_path` and `file_format` (organize-files.processor.ts ~301); the ebook organize overwrites both on the same row with the ebook's folder and format (~899-908), so neither is reliable for an audiobook once an ebook was organized. `file_size_bytes` is never written; the Prisma client omits it (a BigInt) from every audiobook result unless a query selects it (`src/lib/db.ts`, #600). The Library view never reads `file_format` and withholds the admin path after an ebook organize ([features/library-view.md](../features/library-view.md))
 - `plex_guid` (nullable), `plex_library_id` (nullable), `abs_item_id` (nullable)
 - `library_asin` (nullable, #325a) - ASIN of the linked ABS item when it differs from `audible_asin`; written only by the library scans' follow ([fixes/file-hash-matching.md](../fixes/file-hash-matching.md#delivered-requests-follow-the-library-asin-325a)); display only; the Prisma client omits it from every audiobook result unless a query selects it (`src/lib/db.ts`)
+- `shelf_library_id`, `shelf_media_path` (nullable, multi-library) - Library and media folder of the book's shelf, always written together; the id decides, the folder only when no id is saved; an id no longer configured stops the import ([features/multi-library-prd.md](../features/multi-library-prd.md))
 - `files_hash` (nullable) - SHA256 hash of sorted audio filenames for library matching
 - `status` ('requested'|'downloading'|'processing'|'completed'|'failed')
 - `created_at`, `updated_at`, `completed_at`
@@ -92,6 +94,8 @@ PostgreSQL database storing users, audiobooks, requests, downloads, configuratio
 - `quality_score`, `selected` (bool), `download_client`, `download_client_id`
 - `download_status` ('queued'|'downloading'|'completed'|'failed'|'stalled'|'removed'); `removed` = gone from the client (RMAB removed it, or the seeding cleanup's strict probe got a well-formed "not there"): no longer a cleanup candidate, never written back to `completed`
 - `added_by_rmab` (bool, nullable, no default, #423): `true` RMAB added the torrent; `false` it was already in the client (taken over: never removed or re-categorized); `NULL` row from before the column (judged by the client's added time, `resolveOwnership()` in `src/lib/utils/torrent-ownership.ts`). Usenet rows: `true`. Never filtered with a nullable-boolean WHERE (`<> false` drops NULLs in SQL)
+- `edition_accepted` (bool, default false) - an admin chose Import Anyway for this download; later import attempts skip the edition check ([phase3/file-organization.md](../phase3/file-organization.md))
+- `edition_held` (bool, default false) - the edition check held this download; automatic searches of any request for the book skip this release
 - `download_error`, `started_at`, `completed_at`, `created_at`
 - Indexes: `request_id`, `selected`, `created_at DESC`
 

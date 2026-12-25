@@ -11,6 +11,7 @@ const prismaMock = createPrismaMock();
 const audibleMock = vi.hoisted(() => ({
   getAudiobookDetails: vi.fn(),
   search: vi.fn(),
+  getRegion: () => 'us',
 }));
 const scannerMock = vi.hoisted(() => ({ discoverAudiobooks: vi.fn() }));
 const fsMock = vi.hoisted(() => ({ stat: vi.fn(), realpath: vi.fn() }));
@@ -31,7 +32,7 @@ vi.mock('@/lib/integrations/audible.service', () => ({
 }));
 
 vi.mock('@/lib/services/config.service', () => ({
-  getConfigService: () => ({ getAudibleRegion: async () => 'us' }),
+  getConfigService: () => ({ getAudibleRegion: async () => 'us', isAudiobookshelfMode: async () => false, getShelves: async () => [] }),
 }));
 
 vi.mock('@/lib/utils/bulk-import-scanner', async (importOriginal) => {

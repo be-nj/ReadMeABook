@@ -13,6 +13,7 @@
 import * as cheerio from 'cheerio';
 import { getAudibleService } from './audible.service';
 import { getLanguageForRegion, partitionByLanguage } from '../constants/language-config';
+import type { AudibleRegion } from '../types/audible';
 import { RMABLogger } from '../utils/logger';
 import { isLanguageFilterOn, type LanguageFilterInfo } from './audible-language-filter';
 import {
@@ -48,23 +49,25 @@ export interface SeriesPageLanguageFilter {
 /**
  * Scrape a series page for full detail data including books and similar series.
  * Used by the detail API endpoint. Counts, paging and the drift warning come from the
- * rows as listed; the admin language filter then hides other-language rows.
+ * rows as listed; the admin language filter then hides other-language rows. `store`: the store to
+ * read, the global one when omitted; the result names the store that was read.
  */
 export async function scrapeSeriesPage(
   asin: string,
   page: number = 1,
-): Promise<(SeriesDetail & SeriesPageLanguageFilter & { hasMore: boolean; page: number }) | null> {
-  const service = getAudibleService();
-  const region = service.getRegion();
-  const baseUrl = service.getBaseUrl();
-  const langConfig = getLanguageForRegion(region);
-
+  store?: AudibleRegion,
+): Promise<(SeriesDetail & SeriesPageLanguageFilter & { hasMore: boolean; page: number; region: AudibleRegion }) | null> {
+  const service = getAudibleService(store);
   logger.info(`Scraping series detail page: ${asin}, page ${page}`);
 
   try {
     const { data: response } = await service.fetch(`/series/${asin}`, {
       params: { ipRedirectOverride: 'true', pageSize: AUDIBLE_PAGE_SIZE, page },
     });
+    // Read after the fetch: the global service knows its store only once its first call initialized it
+    const region = service.getRegion();
+    const baseUrl = service.getBaseUrl();
+    const langConfig = getLanguageForRegion(region);
     const $ = cheerio.load(response.data);
 
     // Parse summary fields
@@ -125,6 +128,7 @@ export async function scrapeSeriesPage(
       audibleUrl: `${baseUrl}/series/${asin}`,
       hasMore,
       page,
+      region,
       ...(filterOn && { rawCount: books.length, languageFilter: { language: langConfig.code, hiddenCount: hidden.length } }),
     };
   } catch (error) {

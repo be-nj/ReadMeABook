@@ -44,10 +44,10 @@ Allow admins to manually import audiobook files from the server filesystem into 
 ### AC-4: Filesystem Browse API
 - [ ] `GET /api/admin/filesystem/browse?path=...` — admin-only endpoint
 - [ ] Returns directory listing: `{ entries: [{ name, type, audioFileCount, subfolderCount, totalSize }] }`
-- [ ] If no `path` param, returns root directories (download_dir, media_dir from config)
+- [ ] If no `path` param, returns root directories (download_dir, media_dir, the shelves' media folders, /bookdrop when mounted)
 - [x] `type=ebook` (ebook import): `{ path, entries, ebookFiles: [{ name, size }] }`, the ebook files directly in the folder (`EBOOK_EXTENSIONS`), no disc folders; unknown `type` → 400
 - [x] Current response: `{ path, entries: [{ name, type }], audioFiles: [{ name, size }] }`; a multi-disc folder (never a configured root) adds its disc files to `audioFiles` (relative names, disc by disc, names in natural order inside a disc; the import may reorder a disc by its track tags)
-- [ ] Path validation: must be within allowed root directories (prevent directory traversal)
+- [x] Path validation: must be within the import roots (`src/lib/utils/import-roots.ts`; one list for browse, Manual Import and Bulk Import)
 - [ ] Handles permission errors gracefully
 - [ ] Sorts: folders first, then alphabetical
 
@@ -56,7 +56,8 @@ Allow admins to manually import audiobook files from the server filesystem into 
 - [ ] Request body: `{ audiobookId: string, folderPath: string }`
 - [x] Ebook import: body adds `requestId` (the ebook request) and `requestType: 'ebook'`. The stored request's type decides (a `requestType` that disagrees, or an unknown one → 400); the files must be ebook files directly in the folder (audio, `/`, `..` → 400), none selected = every ebook file in the folder. Recycles or creates only an **ebook** request (new one: `parentRequestId` = the book's delivered audiobook request) and queues `organize_files` with the ebook files as `selectedFiles`; the ebook branch imports the preferred one of them (`preferredEbookFile`, `EBOOK_EXTENSIONS` order). Logic: `src/lib/services/manual-import.service.ts`
 - [x] Current body: `{ audiobookId | asin | requestId, folderPath, selectedFiles?: string[], cleanupSource?: boolean, requestType?: 'audiobook' | 'ebook' }`. `selectedFiles` without `/` = files in the folder (stat-checked); with `/` = exact members of the multi-disc book set (`..`, `.`, absolute, backslash, `//`, NUL, `Extras/x` → 400). No `selectedFiles` on a disc-only folder: the route sends the book set itself, so the import and any source removal stay scoped to the book
-- [x] Store and shelf (multi-library): body adds `region` (store the ASIN came from) and, for an audiobook import, `shelfLibraryId` / `forceShelfOverride` from the details modal. Lookup: `region` → configured store → every shelf store. Shelf (`resolveShelfForSavedBook`): chosen → shelf whose folder holds the files → shelf saved on the book → language/audience; a younger-audience shelf without force → 409
+- [x] Store and shelf (multi-library): body adds `region` (store the ASIN came from) and, for an audiobook import, `shelfLibraryId` / `forceShelfOverride` from the details modal. Lookup: `region` → configured store → every shelf store. Shelf (`resolveShelfForSavedBook`): chosen → shelf whose folder holds the files → shelf saved on the book → language/audience; none matches (several shelves) → 409 `code: 'ShelfRequired'`; a younger-audience shelf, or unknown audience with a kids/teen shelf, without force → 409 `code: 'UnsafeAudienceOverride'`
+- [x] Running time (audiobook): differs clearly from Audible's for the ASIN (same limits as the [edition check](../phase3/file-organization.md#edition-check-another-recording-under-the-same-name)) → 409 `code: 'RuntimeMismatch'` naming both times, nothing written; `acceptRuntime: true` imports anyway. The confirm step shows it as a warning with **Import Anyway**. Only a warning: no listed time, slow lookup or unreadable files import without it
 - [ ] Path validation: folderPath must be within allowed roots
 - [ ] Validates folder exists and contains audio files
 - [ ] If no existing request: creates request (status: `processing`) + queues `organize_files` job
@@ -74,6 +75,8 @@ Allow admins to manually import audiobook files from the server filesystem into 
 - [ ] Library scan triggered after organization (if configured)
 - [ ] Request status progresses: processing → downloaded → available (via scheduled scan)
 - Indexer "remove after processing" cleanup never runs for manual imports (no `downloadHistoryId`); `cleanupSource` never deletes the organize target, a configured root, files inside the target, or a whole folder inside the media library. A failed manual import is marked `failed` (re-run it); it is never retried as a client download. Source files are removed only once their copy in the library is verified; files that were not imported stay and are listed in the job log, and the request shows `n of m files not imported`. See [file-organization.md](../phase3/file-organization.md#post-organize-cleanup-safety)
+- **Folder changed since it was listed** (files still being copied or unpacked): the confirm step lists it again; other names or sizes = nothing is imported, the new listing is shown with a message.
+- **Shelf** (multi-library): a folder already in a shelf stays there, else the request's or book's saved shelf, else language/audience.
 
 ### AC-7: Docker Build
 - [ ] `docker compose build readmeabook` succeeds with no errors

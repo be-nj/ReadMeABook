@@ -41,6 +41,9 @@ export function BulkImportWizard({ isOpen, onClose }: BulkImportWizardProps) {
   const [step, setStep] = useState<WizardStep>('select_folder');
   const [selectedRootPath, setSelectedRootPath] = useState<string | null>(null);
 
+  // The shelf whose Audible stores the scan and Change match search; '' = the primary one
+  const [shelf, setShelf] = useState('');
+
   // Scanning state
   const [scanProgress, setScanProgress] = useState<ScanProgressEvent | null>(null);
   const [matchingProgress, setMatchingProgress] = useState<MatchingProgressEvent | null>(null);
@@ -59,6 +62,7 @@ export function BulkImportWizard({ isOpen, onClose }: BulkImportWizardProps) {
   const resetWizard = useCallback(() => {
     setStep('select_folder');
     setSelectedRootPath(null);
+    setShelf('');
     setScanProgress(null);
     setMatchingProgress(null);
     setScanPhase('idle');
@@ -96,7 +100,7 @@ export function BulkImportWizard({ isOpen, onClose }: BulkImportWizardProps) {
       const response = await fetchWithAuth('/api/admin/bulk-import/scan', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ rootPath }),
+        body: JSON.stringify({ rootPath, ...(shelf && { shelf }) }),
         signal: controller.signal,
       });
 
@@ -141,7 +145,7 @@ export function BulkImportWizard({ isOpen, onClose }: BulkImportWizardProps) {
       setScanError(error instanceof Error ? error.message : 'Scan failed');
       setScanPhase('idle');
     }
-  }, []);
+  }, [shelf]);
 
   const handleSSEEvent = useCallback((event: string, data: any) => {
     switch (event) {
@@ -326,7 +330,7 @@ export function BulkImportWizard({ isOpen, onClose }: BulkImportWizardProps) {
         {/* Content */}
         <div className="flex-1 min-h-0 overflow-hidden">
           {step === 'select_folder' && (
-            <ScanFolderStep onFolderSelected={handleFolderSelected} />
+            <ScanFolderStep onFolderSelected={handleFolderSelected} shelf={shelf} onShelfChange={setShelf} />
           )}
 
           {step === 'scanning' && (
@@ -356,6 +360,8 @@ export function BulkImportWizard({ isOpen, onClose }: BulkImportWizardProps) {
               onCloseMatch={() => setMatchDialogFor(null)}
               onChooseMatch={handleChooseMatch}
               onUndoMatch={handleUndoMatch}
+              shelf={shelf}
+              onShelfChange={setShelf}
             />
           )}
         </div>

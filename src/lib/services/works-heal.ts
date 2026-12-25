@@ -11,6 +11,7 @@ import { prisma } from '@/lib/db';
 import { RMABLogger } from '@/lib/utils/logger';
 import { canonicalByWork, partitionVolumes } from '@/lib/utils/series-volume';
 import { fillSeriesPositions } from '@/lib/integrations/audible-series-positions';
+import type { AudibleRegion } from '@/lib/types/audible';
 import type { AudibleAudiobook } from '@/lib/integrations/audible.service';
 
 const logger = RMABLogger.create('WorksHeal');
@@ -77,9 +78,9 @@ function linkedAsins(entries: Entry[]): Set<string> {
 /**
  * Detach known different volumes one work links: sequential transactions, only `dedup_auto` rows move,
  * the anchor (canonical ASIN) never moves. With `seriesAsin` (series views) positions are filled first,
- * also for unlabelled rows a work links (one work lookup serves both). Returns the rows, filled. Never throws.
+ * also for unlabelled rows a work links (one work lookup serves both), from the store the page came from. Returns the rows, filled. Never throws.
  */
-export async function detachVetoedAsins(rows: AudibleAudiobook[], seriesAsin?: string): Promise<AudibleAudiobook[]> {
+export async function detachVetoedAsins(rows: AudibleAudiobook[], seriesAsin?: string, store?: AudibleRegion): Promise<AudibleAudiobook[]> {
   const unique = [...new Map(rows.map((r) => [r.asin, r])).values()];
   if (unique.length < 2) return rows;
   let filled: AudibleAudiobook[] | undefined;
@@ -88,7 +89,7 @@ export async function detachVetoedAsins(rows: AudibleAudiobook[], seriesAsin?: s
       where: { asin: { in: unique.map((r) => r.asin) } },
       select: { asin: true, workId: true, isCanonical: true, source: true },
     });
-    filled = seriesAsin ? await fillSeriesPositions(rows, seriesAsin, linkedAsins(entries)) : rows;
+    filled = seriesAsin ? await fillSeriesPositions(rows, seriesAsin, linkedAsins(entries), store) : rows;
     await healWorks([...new Map(filled.map((r) => [r.asin, r])).values()], entries);
   } catch (error) {
     logger.warn('Works heal skipped', {
@@ -97,5 +98,5 @@ export async function detachVetoedAsins(rows: AudibleAudiobook[], seriesAsin?: s
     });
   }
   // No work lookup: positions are still filled for the rows local dedup would merge
-  return filled ?? (seriesAsin ? fillSeriesPositions(rows, seriesAsin) : rows);
+  return filled ?? (seriesAsin ? fillSeriesPositions(rows, seriesAsin, undefined, store) : rows);
 }

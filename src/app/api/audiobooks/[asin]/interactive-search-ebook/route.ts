@@ -16,12 +16,13 @@ import { rankEbookTorrents, RankedEbookTorrent } from '@/lib/utils/ranking-algor
 import { groupIndexersByCategories, getGroupDescription } from '@/lib/utils/indexer-grouping';
 import { addGroupSearch, logSearchSummary, newSearchStats, recordFailure, recordRunFailure, searchFailureSummary, type SearchStats } from '@/lib/utils/indexer-search-failures';
 import { findPlexMatch } from '@/lib/utils/audiobook-matcher';
-import { getAudibleService } from '@/lib/integrations/audible.service';
+import { resolveAudiobookDetails } from '@/lib/services/audible-details-resolver';
+import { ASIN_PATTERN } from '@/lib/utils/asin';
 import { RMABLogger } from '@/lib/utils/logger';
 import { denyWithoutInteractiveSearchAccess } from '@/lib/middleware/interactive-search-access';
 import { stripProwlarrKeyFromResults } from '@/lib/services/download-selection-guard';
-import { getLanguageForRegion } from '@/lib/constants/language-config';
-import type { AudibleRegion } from '@/lib/types/audible';
+import type { LanguageConfig } from '@/lib/constants/language-config';
+import { getBookLanguageConfig } from '@/lib/services/book-search-context';
 import {
   searchByAsin,
   searchByTitle,
@@ -108,15 +109,15 @@ export async function POST(
       }
 
       // First, fetch audiobook data from Audible (works for books imported outside RMAB)
-      const audibleService = getAudibleService();
-      let audibleData = null;
+      let resolved = null;
       try {
-        audibleData = await audibleService.getAudiobookDetails(asin);
+        if (ASIN_PATTERN.test(asin)) resolved = await resolveAudiobookDetails(asin);
       } catch (error) {
         logger.warn(`Failed to fetch Audible data for ASIN ${asin}: ${error instanceof Error ? error.message : 'Unknown error'}`);
       }
 
-      if (!audibleData) {
+      const audibleData = resolved?.audiobook;
+      if (!resolved || !audibleData) {
         return NextResponse.json(
           { error: 'Audiobook not found on Audible' },
           { status: 404 }
@@ -225,9 +226,8 @@ export async function POST(
       const format = preferredFormat || 'epub';
       const annasBaseUrl = baseUrl || 'https://annas-archive.gl';
 
-      // Get language code from Audible region config
-      const region = await configService.getAudibleRegion() as AudibleRegion;
-      const langConfig = getLanguageForRegion(region);
+      // Search language: the book's own shelf or store
+      const langConfig = await getBookLanguageConfig({ asin, region: resolved.region, shelfLibraryId: audiobook.shelfLibraryId });
       const languageCode = langConfig.annasArchiveLang;
 
       if (!isAnnasArchiveEnabled && !isIndexerSearchEnabled) {
@@ -270,6 +270,7 @@ export async function POST(
             audiobook.author,
             format,
             Boolean(customTitle),
+            langConfig,
             indexerSearchStats
           ).catch((err) => {
             logger.error(`Indexer search failed: ${err.message}`);
@@ -411,6 +412,7 @@ async function searchIndexersForInteractive(
   author: string,
   preferredFormat: string,
   exactTitle: boolean, // a custom title: sent as given, no fallback queries (#316)
+  langConfig: LanguageConfig,
   searchStats: SearchStats
 ): Promise<EbookSearchResult[]> {
   const configService = getConfigService();
@@ -478,10 +480,6 @@ async function searchIndexersForInteractive(
     return [];
   }
 
-  // Get language-specific stop words for ranking
-  const rankRegion = await configService.getAudibleRegion() as AudibleRegion;
-  const rankLangConfig = getLanguageForRegion(rankRegion);
-
   // Rank results with ebook scoring
   const rankedResults = rankEbookTorrents(allResults, {
     title,
@@ -492,8 +490,8 @@ async function searchIndexersForInteractive(
     flagConfigs,
     requireAuthor: false,
     enforceSizeCap: false, // List oversized ebooks; the user decides (#323)
-    stopWords: rankLangConfig.stopWords,
-    characterReplacements: rankLangConfig.characterReplacements,
+    stopWords: langConfig.stopWords,
+    characterReplacements: langConfig.characterReplacements,
   });
 
   // Convert to unified result type

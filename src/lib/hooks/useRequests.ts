@@ -219,7 +219,7 @@ export function useCreateRequest() {
         if (data.error === 'AlreadyAvailable') {
           throw new Error('This audiobook is already in your Plex library.');
         }
-        throw new Error(data.message || 'Failed to create request');
+        throw Object.assign(new Error(data.message || 'Failed to create request'), { code: data.error });
       }
 
       // Revalidate requests list
@@ -374,7 +374,7 @@ export function useSelectTorrent() {
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const selectTorrent = async (requestId: string, torrent: any) => {
+  const selectTorrent = async (requestId: string, torrent: any, shelfChoice?: ShelfChoice) => {
     if (!accessToken) {
       throw new Error('Not authenticated');
     }
@@ -388,7 +388,7 @@ export function useSelectTorrent() {
         headers: {
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ torrent }),
+        body: JSON.stringify({ torrent, ...shelfChoice }),
       });
 
       const data = await response.json();
@@ -420,7 +420,7 @@ export function useSearchTorrents() {
   const [searchFailures, setSearchFailures] = useState<SearchFailureSummary | null>(null);
 
   /** exactTitle: the user edited the title, so it is sent as given (no fallback queries, #316) */
-  const searchTorrents = async (title: string, author: string, asin?: string, exactTitle?: boolean) => {
+  const searchTorrents = async (title: string, author: string, asin?: string, exactTitle?: boolean, region?: string) => {
     if (!accessToken) {
       throw new Error('Not authenticated');
     }
@@ -435,7 +435,7 @@ export function useSearchTorrents() {
         headers: {
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ title, author, asin, ...(exactTitle ? { exactTitle: true } : {}) }),
+        body: JSON.stringify({ title, author, asin, ...(region ? { region } : {}), ...(exactTitle ? { exactTitle: true } : {}) }),
       });
 
       const data = await response.json();

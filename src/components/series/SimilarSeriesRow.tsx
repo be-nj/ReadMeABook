@@ -17,10 +17,12 @@ import { SimilarSeries } from '@/lib/hooks/useSeries';
 interface SimilarSeriesRowProps {
   series: SimilarSeries[];
   currentSeriesTitle?: string;
+  /** The Audible store these series come from, when it is not the global one */
+  region?: string;
   squareCovers?: boolean;
 }
 
-export function SimilarSeriesRow({ series, currentSeriesTitle, squareCovers = false }: SimilarSeriesRowProps) {
+export function SimilarSeriesRow({ series, currentSeriesTitle, region, squareCovers = false }: SimilarSeriesRowProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const [canScrollLeft, setCanScrollLeft] = useState(false);
   const [canScrollRight, setCanScrollRight] = useState(false);
@@ -57,6 +59,11 @@ export function SimilarSeriesRow({ series, currentSeriesTitle, squareCovers = fa
 
   if (series.length === 0) return null;
 
+  const query = [
+    currentSeriesTitle && `from=${encodeURIComponent(currentSeriesTitle)}`,
+    region && `region=${encodeURIComponent(region)}`,
+  ].filter(Boolean).join('&');
+
   return (
     <div className="space-y-3">
       <div className="flex items-center gap-3">
@@ -92,7 +99,7 @@ export function SimilarSeriesRow({ series, currentSeriesTitle, squareCovers = fa
           {series.map(s => (
             <Link
               key={s.asin}
-              href={`/series/${s.asin}${currentSeriesTitle ? `?from=${encodeURIComponent(currentSeriesTitle)}` : ''}`}
+              href={`/series/${s.asin}${query ? `?${query}` : ''}`}
               className="flex-shrink-0 w-20 sm:w-24 group/card outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 rounded-xl"
             >
               {/* Cover */}

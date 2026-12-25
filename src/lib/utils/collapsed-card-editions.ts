@@ -10,6 +10,7 @@
 
 import { prisma } from '@/lib/db';
 import { getSiblingAsins } from '@/lib/services/works.service';
+import { ownedRows } from '@/lib/services/owned-libraries';
 import type { OwningLibraryItem } from '@/lib/services/reported-issue.service';
 import type { DedupGroup } from './deduplicate-audiobooks';
 import { RMABLogger } from './logger';
@@ -61,7 +62,7 @@ export async function markOwnedViaEditions(cards: MatchedCard[], editions: CardE
     for (const list of siblings.values()) list.forEach((asin) => candidates.add(asin));
 
     const items = await prisma.plexLibrary.findMany({
-      where: { asin: { in: [...candidates] } },
+      where: { asin: { in: [...candidates] }, ...(await ownedRows()) },
       select: { asin: true, plexGuid: true },
     });
     const itemByAsin = new Map<string, { asin: string; plexGuid: string }>();

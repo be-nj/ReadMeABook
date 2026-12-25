@@ -20,7 +20,7 @@ vi.mock('@/lib/db', () => ({
   prisma: { configuration: { findMany: findManyMock }, user: { count: async () => 0 } },
 }));
 vi.mock('@/lib/services/config.service', () => ({
-  getConfigService: () => ({ get: async () => null, setMany: setManyMock }),
+  getConfigService: () => ({ get: async () => null, setManyAtomic: setManyMock }),
 }));
 
 const BASE = { serverUrl: 'http://abs:13378', apiToken: 'new-token', libraryId: 'lib-audio', triggerScanAfterImport: true };
@@ -34,7 +34,7 @@ async function put(body: Record<string, unknown>) {
   return PUT(json(body));
 }
 
-/** The value written for a key by the one setMany call, or undefined when not written. */
+/** The value written for a key by the one save, or undefined when not written. */
 function written(key: string): string | undefined {
   expect(setManyMock).toHaveBeenCalledTimes(1);
   const updates = setManyMock.mock.calls[0][0] as { key: string; value: string }[];
@@ -82,13 +82,13 @@ describe('PUT /api/admin/settings/audiobookshelf: ebookLibraryId', () => {
     expect(setManyMock).not.toHaveBeenCalled();
   });
 
-  it('libraryId is written as before', async () => {
+  it('a sent libraryId is written', async () => {
     await put({ ...BASE, ebookLibraryId: 'lib-ebooks' });
     expect(written('audiobookshelf.library_id')).toBe('lib-audio');
 
     setManyMock.mockClear();
     await put({ ...BASE, libraryId: undefined });
-    expect(written('audiobookshelf.library_id')).toBe('');
+    expect(written('audiobookshelf.library_id')).toBeUndefined(); // no library sent: the saved ones stay
   });
 });
 

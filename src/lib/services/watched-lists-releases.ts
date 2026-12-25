@@ -16,6 +16,7 @@ import { persistDedupGroups } from '@/lib/services/works.service';
 import { detachVetoedAsins } from '@/lib/services/works-heal';
 import { toReleaseDay } from '@/lib/utils/release-date';
 import { isNewRelease, newReleaseFloorDay } from '@/lib/utils/watch-mode';
+import type { AudibleRegion } from '@/lib/types/audible';
 import type { RMABLogger } from '@/lib/utils/logger';
 
 /** Max author catalog pages per scan */
@@ -45,9 +46,9 @@ export function dedupeAndPersist(books: AudibleAudiobook[]): DedupedList {
 /** Both watched paths: fill positions (series), heal wrongly linked volumes (#599) before the owned check, dedupe */
 export async function healDedupeAndPersist(
   books: AudibleAudiobook[],
-  { seriesAsin }: { seriesAsin?: string } = {}
+  { seriesAsin, store }: { seriesAsin?: string; store?: AudibleRegion } = {}
 ): Promise<DedupedList> {
-  return dedupeAndPersist(await detachVetoedAsins(books, seriesAsin));
+  return dedupeAndPersist(await detachVetoedAsins(books, seriesAsin, store));
 }
 
 /**

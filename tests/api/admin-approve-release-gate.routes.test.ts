@@ -28,7 +28,7 @@ vi.mock('@/lib/middleware/auth', () => ({
   requireAdmin: (_req: unknown, handler: () => unknown) => handler(),
 }));
 vi.mock('@/lib/services/job-queue.service', () => ({ getJobQueueService: () => jobQueueMock }));
-vi.mock('@/lib/services/config.service', () => ({ getConfigService: () => ({ get: configGet }) }));
+vi.mock('@/lib/services/config.service', () => ({ getConfigService: () => ({ get: configGet, getShelves: async () => [] }) }));
 vi.mock('@/lib/services/download-selection-guard', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/services/download-selection-guard')>()),
   guardTorrentSelection,

@@ -43,6 +43,15 @@ interface ManualImportBrowserProps {
 
 type Phase = 'browse' | 'confirm';
 
+/** Refusals the admin may confirm, and what the repeated import then sends */
+const CONFIRMABLE: Record<string, Record<string, true>> = {
+  RuntimeMismatch: { acceptRuntime: true },
+  UnsafeAudienceOverride: { forceShelfOverride: true },
+};
+
+/** Names and sizes of a folder's files, to notice files added, removed or still growing */
+const listingKey = (files: AudioFileEntry[]) => files.map((f) => `${f.name}\0${f.size}`).sort().join('\n');
+
 export function ManualImportBrowser({
   isOpen,
   onClose,
@@ -71,6 +80,11 @@ export function ManualImportBrowser({
   const [error, setError] = useState<string | null>(null);
   const [isImporting, setIsImporting] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
+  // What the admin confirmed so far, and the refusal shown now that "Import anyway" would confirm
+  const [confirmed, setConfirmed] = useState<Record<string, true>>({});
+  const [confirmable, setConfirmable] = useState<Record<string, true> | null>(null);
+  // The choice was the whole folder (no individual ticks), so files added to it later belong to it too
+  const [wholeFolder, setWholeFolder] = useState(false);
 
   // Cleanup source toggle
   const [cleanupSource, setCleanupSource] = useState(false);
@@ -109,29 +123,34 @@ export function ManualImportBrowser({
     }
   };
 
+  const fetchListing = useCallback(async (dirPath: string) => {
+    const res = await fetchWithAuth(
+      `/api/admin/filesystem/browse?path=${encodeURIComponent(dirPath)}${isEbook ? '&type=ebook' : ''}`
+    );
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({ error: 'Failed to load' }));
+      throw new Error(data.error || 'Failed to browse directory');
+    }
+    const data = await res.json();
+    const files: AudioFileEntry[] = (isEbook ? data.ebookFiles : data.audioFiles) || [];
+    return { path: data.path as string | undefined, entries: (data.entries || []) as DirectoryEntry[], files };
+  }, [isEbook]);
+
   const fetchDirectory = useCallback(async (dirPath: string) => {
     setIsLoading(true);
     setError(null);
     setCheckedFiles(new Set());
     try {
-      const res = await fetchWithAuth(
-        `/api/admin/filesystem/browse?path=${encodeURIComponent(dirPath)}${isEbook ? '&type=ebook' : ''}`
-      );
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({ error: 'Failed to load' }));
-        throw new Error(data.error || 'Failed to browse directory');
-      }
-      const data = await res.json();
-      const audioFiles: AudioFileEntry[] = (isEbook ? data.ebookFiles : data.audioFiles) || [];
-      setEntries(data.entries || []);
-      setCurrentAudioFiles(audioFiles);
-      setCurrentPath(data.path || dirPath);
+      const listing = await fetchListing(dirPath);
+      setEntries(listing.entries);
+      setCurrentAudioFiles(listing.files);
+      setCurrentPath(listing.path || dirPath);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to browse directory');
     } finally {
       setIsLoading(false);
     }
-  }, [isEbook]);
+  }, [fetchListing]);
 
   const navigateInto = (dirPath: string) => {
     setSlideDirection('right');
@@ -184,6 +203,7 @@ export function ManualImportBrowser({
   };
 
   const handleToggleFile = (fileName: string) => {
+    clearRefusal();
     setCheckedFiles((prev) => {
       const next = new Set(prev);
       if (next.has(fileName)) {
@@ -196,6 +216,7 @@ export function ManualImportBrowser({
   };
 
   const handleToggleAll = () => {
+    clearRefusal();
     // In confirm phase, toggle against selectedAudioFiles; in browse phase, against currentAudioFiles
     const files = phase === 'confirm' ? selectedAudioFiles : currentAudioFiles;
     if (checkedFiles.size === files.length) {
@@ -213,11 +234,20 @@ export function ManualImportBrowser({
       : currentAudioFiles;
     setSelectedPath(currentPath);
     setSelectedAudioFiles(selected);
+    setWholeFolder(selected.length === currentAudioFiles.length);
+    clearRefusal();
     // Ensure checkedFiles reflects what we're importing for ConfirmPhase
     setCheckedFiles(new Set(selected.map((f) => f.name)));
     setSlideDirection('right');
     setPhase('confirm');
   };
+
+  /** A confirmation counts for the files it was given for: another selection is checked again */
+  function clearRefusal() {
+    setImportError(null);
+    setConfirmable(null);
+    setConfirmed({});
+  }
 
   const handleBackToBrowse = () => {
     setSlideDirection('left');
@@ -226,6 +256,9 @@ export function ManualImportBrowser({
 
   const handleStartImport = async () => {
     if (!selectedPath) return;
+    const accepted = { ...confirmed, ...confirmable };
+    setConfirmed(accepted);
+    setConfirmable(null);
     setIsImporting(true);
     setImportError(null);
     try {
@@ -234,6 +267,22 @@ export function ManualImportBrowser({
         .filter((f) => checkedFiles.has(f.name))
         .map((f) => f.name);
       if (fileNames.length === 0) return;
+
+      // The listing is from when the folder was opened: files still being copied then would be left
+      // out, or imported half. A changed folder is shown again instead of imported.
+      const { files: filesNow } = await fetchListing(selectedPath);
+      if (listingKey(filesNow) !== listingKey(currentAudioFiles)) {
+        const keep = wholeFolder ? filesNow : filesNow.filter((f) => selectedAudioFiles.some((s) => s.name === f.name));
+        setConfirmed({});
+        setCurrentAudioFiles(filesNow);
+        setSelectedAudioFiles(keep);
+        setCheckedFiles(new Set(keep.filter((f) => wholeFolder || checkedFiles.has(f.name)).map((f) => f.name)));
+        throw new Error(
+          `The folder changed since it was listed (${currentAudioFiles.length} files then, ${filesNow.length} now). ` +
+          'The list is up to date again; wait until all files are copied, then start the import.'
+        );
+      }
+
       const res = await fetchWithAuth('/api/admin/manual-import', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -244,11 +293,12 @@ export function ManualImportBrowser({
           cleanupSource,
           ...(audiobook.region ? { region: audiobook.region } : {}),
           // An ebook import names its request; an audiobook import names the shelf chosen in the dialog
-          ...(isEbook ? { requestId, requestType } : shelfChoice),
+          ...(isEbook ? { requestId, requestType } : { ...shelfChoice, ...accepted }),
         }),
       });
       const data = await res.json();
       if (!res.ok) {
+        setConfirmable(CONFIRMABLE[data.code as string] ?? null);
         throw new Error(data.error || 'Import failed');
       }
       onSuccess();
@@ -347,6 +397,7 @@ export function ManualImportBrowser({
               checkedFiles={checkedFiles}
               isImporting={isImporting}
               importError={importError}
+              canConfirm={confirmable !== null}
               slideClass={slideClass}
               cleanupSource={cleanupSource}
               onCleanupSourceChange={setCleanupSource}

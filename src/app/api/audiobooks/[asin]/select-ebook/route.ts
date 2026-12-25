@@ -12,7 +12,7 @@ import { requireAuth, AuthenticatedRequest } from '@/lib/middleware/auth';
 import { prisma } from '@/lib/db';
 import { getJobQueueService } from '@/lib/services/job-queue.service';
 import { findPlexMatch } from '@/lib/utils/audiobook-matcher';
-import { getAudibleService } from '@/lib/integrations/audible.service';
+import { lookUpBookDetails } from '@/lib/services/request-book-details';
 import { RMABLogger } from '@/lib/utils/logger';
 import { startAnnasArchiveDownload, startIndexerEbookDownload, type SelectedEbook } from '@/lib/services/ebook-selection.service';
 import { denyWithoutInteractiveSearchAccess } from '@/lib/middleware/interactive-search-access';
@@ -83,10 +83,9 @@ export async function POST(
       selectedEbook = ebookCheck.value;
 
       // First, fetch audiobook data from Audible (works for books imported outside RMAB)
-      const audibleService = getAudibleService();
       let audibleData = null;
       try {
-        audibleData = await audibleService.getAudiobookDetails(asin);
+        audibleData = await lookUpBookDetails(asin);
       } catch (error) {
         logger.warn(`Failed to fetch Audible data for ASIN ${asin}: ${error instanceof Error ? error.message : 'Unknown error'}`);
       }

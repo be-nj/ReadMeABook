@@ -424,7 +424,7 @@ describe('Admin settings core routes', () => {
     const payload = await response.json();
 
     expect(payload.success).toBe(true);
-    expect(configServiceMock.setMany).toHaveBeenCalledWith(expect.arrayContaining([
+    expect(configServiceMock.setManyAtomic).toHaveBeenCalledWith(expect.arrayContaining([
       { key: 'audiobookshelf.library_id', value: 'lib' },
       { key: 'audiobookshelf.ebook_library_id', value: 'ebook-lib' },
     ]));

@@ -8,7 +8,8 @@
  *   - path: a row whose ABS path is the RMAB folder links on its own. A row whose path only ends
  *     with the folder's media_dir-relative path (another mount, another ABS library folder) needs
  *     the files hash, or an item added in the window (one-segment folders: the hash, always).
- *     Several qualify: the files hash decides. A folder on record that may be the ebook's
+ *     So does a row in another library than the book's shelf, or one linked to another audiobook:
+ *     two shelves can hold the same relative folder. Several qualify: the files hash decides. A folder on record that may be the ebook's
  *     (fileFormat is an ebook format) is trusted by hash only.
  *   - no qualifying path candidate: the files hash over rows added in the window, not linked to
  *     another audiobook and not at another audiobook's folder, oldest 20; exactly one equal links.
@@ -39,6 +40,7 @@ export interface LinkRow {
   plexGuid: string;
   filePath: string | null;
   addedAt: Date | null;
+  plexLibraryId?: string;
 }
 
 export interface DeliveredBook {
@@ -47,6 +49,8 @@ export interface DeliveredBook {
   filePath: string | null;
   filesHash: string | null;
   fileFormat?: string | null;
+  /** Library of the shelf the book was imported to (multi-library) */
+  shelfLibraryId?: string | null;
 }
 
 /** An audiobook as the run sees it: which item it is linked to, which folder RMAB put it in. */
@@ -123,7 +127,7 @@ export async function createLinkContext(opts: { libraryId: string | string[]; li
   const [rows, audiobooks, mediaDir, shelfMediaDirs] = await Promise.all([
     prisma.plexLibrary.findMany({
       where: { plexLibraryId: Array.isArray(opts.libraryId) ? { in: opts.libraryId } : opts.libraryId },
-      select: { plexGuid: true, filePath: true, addedAt: true },
+      select: { plexGuid: true, filePath: true, addedAt: true, plexLibraryId: true },
     }),
     prisma.audiobook.findMany({
       where: { OR: [{ absItemId: { not: null } }, { filePath: { not: null } }] },
@@ -188,6 +192,8 @@ interface PathCandidate {
   plexGuid: string;
   exact: boolean;
   inWindow: boolean;
+  /** In another shelf's library, or already another audiobook's item: only equal files prove it */
+  doubtful: boolean;
 }
 
 /** Rows whose ABS path is the RMAB folder or ends with its media_dir-relative path, not missing. */
@@ -215,7 +221,11 @@ async function pathCandidates(book: DeliveredBook & { filePath: string }, window
       isMissing = lookup.isMissing;
     }
     if (isMissing) continue;
-    candidates.push({ plexGuid: row.plexGuid, exact, inWindow: inWindow(row, window) });
+    const otherShelf = !!book.shelfLibraryId && !!row.plexLibraryId && row.plexLibraryId !== book.shelfLibraryId;
+    candidates.push({
+      plexGuid: row.plexGuid, exact, inWindow: inWindow(row, window),
+      doubtful: otherShelf || linkedToAnother(row.plexGuid, book.id, ctx),
+    });
   }
   return { rel, candidates, unknown };
 }
@@ -291,7 +301,7 @@ export async function findDeliveredLibraryItem(book: DeliveredBook, deliveredAt:
   const oneSegment = !!scan.rel && !scan.rel.includes('/'); // template {title}: a folder name alone
   const qualified: (PathCandidate & { byHash: boolean })[] = [];
   for (const c of scan.candidates) {
-    if (!hashOnly && (c.exact || (c.inWindow && !oneSegment))) {
+    if (!hashOnly && (c.exact || (c.inWindow && !oneSegment && !c.doubtful))) {
       qualified.push({ ...c, byHash: false });
       continue;
     }

@@ -15,6 +15,8 @@ const deleteRequestMock = vi.hoisted(() => vi.fn());
 const jobQueueMock = vi.hoisted(() => ({ addDownloadJob: vi.fn() }));
 const replaceContentMock = vi.hoisted(() => vi.fn());
 
+const shelvesMock = vi.hoisted(() => vi.fn(async () => [] as unknown[]));
+vi.mock('@/lib/services/config.service', () => ({ getConfigService: () => ({ getShelves: shelvesMock, get: async () => null }) }));
 vi.mock('@/lib/db', () => ({ prisma: prismaMock }));
 vi.mock('@/lib/services/request-delete-files', () => ({ audiobookFolderKeptReason: vi.fn(async () => null) }));
 vi.mock('@/lib/services/request-delete.service', () => ({ deleteRequest: deleteRequestMock }));
@@ -175,5 +177,28 @@ describe('replaceAudiobook: the Explicit mark (#542)', () => {
     replaceContentMock.mockResolvedValue(null);
     await replaceAudiobook('issue-1', 'admin-1', { guid: 't' });
     expect(created().explicit).toBe(false);
+  });
+});
+
+describe('replaceAudiobook: the shelf of the replacement (multi-library)', () => {
+  const shelf = (libraryId: string) => ({ libraryId, language: 'de', audience: 'adult', region: 'de', regions: ['de'], mediaPath: `/m/${libraryId}`, isPrimary: false });
+  const written = () => Object.assign({}, ...prismaMock.audiobook.update.mock.calls.map(([args]) => args.data));
+
+  it('without a saved one is the library that held the book, read before the content is deleted', async () => {
+    shelvesMock.mockResolvedValueOnce([shelf('a'), shelf('b')]).mockResolvedValueOnce([shelf('a'), shelf('b')]);
+    prismaMock.plexLibrary.findFirst.mockResolvedValue({ plexLibraryId: 'b' });
+    await replaceAudiobook('issue-1', 'admin-1', { guid: 't' });
+    expect(written()).toMatchObject({ shelfLibraryId: 'b', shelfMediaPath: '/m/b' });
+    expect(prismaMock.plexLibrary.findFirst.mock.invocationCallOrder[0]).toBeLessThan(deleteRequestMock.mock.invocationCallOrder[0]);
+  });
+
+  it('stays the saved one, and unreadable settings do not stop the replacement', async () => {
+    prismaMock.reportedIssue.findUnique.mockResolvedValue({ id: 'issue-1', status: 'open', audiobook: { ...audiobook, shelfLibraryId: 'a', shelfMediaPath: '/m/a' } });
+    shelvesMock.mockResolvedValueOnce([shelf('a'), shelf('b')]);
+    await replaceAudiobook('issue-1', 'admin-1', { guid: 't' });
+    shelvesMock.mockRejectedValueOnce(new Error('db down'));
+    await replaceAudiobook('issue-1', 'admin-1', { guid: 't' });
+    expect(written()).not.toHaveProperty('shelfLibraryId');
+    expect(jobQueueMock.addDownloadJob).toHaveBeenCalledTimes(2);
   });
 });

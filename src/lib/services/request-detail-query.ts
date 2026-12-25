@@ -131,8 +131,8 @@ export function hideStoredPick<T>(record: T, role: string | undefined): T {
 }
 
 /**
- * Drop the ebook placement record (Request.placedEbookFiles, #497: absolute
- * library paths and hashes), the approval record (Request.approvalBypassedBy,
+ * Drop the shelf folder (Audiobook.shelfMediaPath, an absolute server path), the ebook placement
+ * record (Request.placedEbookFiles, #497: absolute library paths and hashes), the approval record (Request.approvalBypassedBy,
  * #232) and the Discord message references (Request.discordCards) from a request
  * returned to any caller, admins included. Only the request delete reads the
  * first; only the server reads the other two. `accessRequest` (#624) goes out only when true.
@@ -140,7 +140,9 @@ export function hideStoredPick<T>(record: T, role: string | undefined): T {
 export function hidePlacementRecord<T>(record: T): T {
   if (!record || typeof record !== 'object') return record;
   const accessFlag = (record as { accessRequest?: unknown }).accessRequest === false ? { accessRequest: undefined } : {};
-  return { ...record, placedEbookFiles: undefined, approvalBypassedBy: undefined, discordCards: undefined, ...accessFlag };
+  const book = (record as { audiobook?: unknown }).audiobook;
+  const audiobook = book && typeof book === 'object' && 'shelfMediaPath' in book ? { audiobook: { ...book, shelfMediaPath: undefined } } : {};
+  return { ...record, ...audiobook, placedEbookFiles: undefined, approvalBypassedBy: undefined, discordCards: undefined, ...accessFlag };
 }
 
 /**

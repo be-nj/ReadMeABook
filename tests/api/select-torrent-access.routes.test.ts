@@ -12,7 +12,7 @@ import { createPrismaMock } from '../helpers/prisma';
 let authRequest: { user: { id: string; role: string }; json: ReturnType<typeof vi.fn> };
 
 const prismaMock = createPrismaMock();
-const configServiceMock = vi.hoisted(() => ({ get: vi.fn(), getAudibleRegion: vi.fn() }));
+const configServiceMock = vi.hoisted(() => ({ get: vi.fn(), getAudibleRegion: vi.fn(), getShelves: vi.fn(async () => [] as unknown[]) }));
 const jobQueueMock = vi.hoisted(() => ({ addDownloadJob: vi.fn(), addNotificationJob: vi.fn(() => Promise.resolve()) }));
 
 vi.mock('@/lib/db', () => ({ prisma: prismaMock }));
@@ -62,5 +62,35 @@ describe('access requests never get a release (#624)', () => {
     const res = await call('select-torrent');
     expect(res.status).toBe(200);
     expect(jobQueueMock.addDownloadJob).toHaveBeenCalledTimes(1);
+  });
+
+  describe('shelf changed in the dialog (multi-library)', () => {
+    const shelf = (libraryId: string, audience: string) =>
+      ({ libraryId, language: 'en', audience, region: 'us', regions: ['us'], mediaPath: `/m/${libraryId}`, isPrimary: false });
+    const pick = async (role: 'user' | 'admin', body: Record<string, unknown>) => {
+      as(role);
+      authRequest.json.mockResolvedValue({ torrent: TORRENT, ...body });
+      return call('select-torrent');
+    };
+    beforeEach(() => {
+      configServiceMock.getShelves.mockResolvedValue([shelf('adult-lib', 'adult'), shelf('kids-lib', 'kids')]);
+      prismaMock.request.findFirst.mockResolvedValue({ ...ROW, status: 'awaiting_search' });
+      prismaMock.request.count.mockResolvedValue(0);
+    });
+
+    it('is saved on the book', async () => {
+      expect((await pick('user', { shelfLibraryId: 'adult-lib' })).status).toBe(200);
+      expect(prismaMock.audiobook.update).toHaveBeenCalledWith({ where: { id: 'ab-1' }, data: { shelfLibraryId: 'adult-lib', shelfMediaPath: '/m/adult-lib' } });
+    });
+
+    it('for a younger audience is refused, unless an admin forces it', async () => {
+      const forced = { shelfLibraryId: 'kids-lib', forceShelfOverride: true };
+      const refused = await pick('user', forced);
+      expect(refused).toMatchObject({ status: 409, body: { error: 'UnsafeAudienceOverride' } });
+      expect(prismaMock.audiobook.update).not.toHaveBeenCalled();
+      expect(jobQueueMock.addDownloadJob).not.toHaveBeenCalled();
+      expect((await pick('admin', forced)).status).toBe(200);
+      expect(jobQueueMock.addDownloadJob).toHaveBeenCalledTimes(1);
+    });
   });
 });

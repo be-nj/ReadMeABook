@@ -17,15 +17,17 @@ import { sameAsin } from '@/lib/utils/asin';
  *
  * - `libraryAsin`: the library ASIN when it differs from `asin`, else null
  * - `libraryBook`: its Audible record once loaded, else null
+ * - `audibleBaseUrl`: the store that answered for it (its ASIN is only valid there)
  * - `isLoading`: its lookup is still running (false once it has failed)
  */
 export function useLibraryEdition(asin: string | null, libraryAsin: string | null | undefined, enabled: boolean) {
   const following = enabled && !!asin && !!libraryAsin && !sameAsin(asin, libraryAsin);
-  const { audiobook, isLoading, error } = useAudiobookDetails(following ? libraryAsin! : null, { retryOnError: false });
+  const { audiobook, audibleBaseUrl, isLoading, error } = useAudiobookDetails(following ? libraryAsin! : null, { retryOnError: false });
 
   return {
     libraryAsin: following ? libraryAsin! : null,
     libraryBook: following ? audiobook : null,
+    audibleBaseUrl,
     isLoading: following && isLoading && !error,
   };
 }

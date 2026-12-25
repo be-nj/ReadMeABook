@@ -14,6 +14,7 @@ const configMock = vi.hoisted(() => ({
   getBackendMode: vi.fn(),
   get: vi.fn(),
   getPlexConfig: vi.fn(),
+  getAudiobookshelfLibraryIds: vi.fn(async (): Promise<string[]> => []),
 }));
 
 vi.mock('@/lib/db', () => ({
@@ -45,6 +46,17 @@ describe('BookDate library route', () => {
 
     expect(response.status).toBe(400);
     expect(payload.error).toMatch(/Audiobookshelf library ID/i);
+  });
+
+  it('lists the books of every configured library', async () => {
+    configMock.getBackendMode.mockResolvedValue('audiobookshelf');
+    configMock.getAudiobookshelfLibraryIds.mockResolvedValueOnce(['lib-a', 'lib-b']);
+    prismaMock.plexLibrary.findMany.mockResolvedValue([]);
+    prismaMock.audibleCache.findMany.mockResolvedValue([]);
+
+    const { GET } = await import('@/app/api/bookdate/library/route');
+    expect((await GET({} as any)).status).toBe(200);
+    expect(prismaMock.plexLibrary.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { plexLibraryId: { in: ['lib-a', 'lib-b'] } } }));
   });
 
   it('returns 400 when Plex library ID is missing', async () => {

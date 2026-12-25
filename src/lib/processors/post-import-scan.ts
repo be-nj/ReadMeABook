@@ -12,11 +12,17 @@ import { getConfigService } from '../services/config.service';
 
 export type ImportedMediaKind = 'audiobook' | 'ebook';
 
+/** Ebooks have an Audiobookshelf library of their own */
+export async function hasEbookLibrary(): Promise<boolean> {
+  const config = getConfigService();
+  return (await config.getBackendMode()) === 'audiobookshelf' && !!(await config.get('audiobookshelf.ebook_library_id'));
+}
+
 /**
  * The library to scan for an import of this kind. Audiobookshelf ebooks use the
- * ebook library when one is set, else the audiobook library; an audiobook routed to
- * a shelf uses that shelf's library (the folder it was imported to). Plex has only the
- * audiobook library.
+ * ebook library when one is set. Otherwise a book routed to a shelf uses that shelf's
+ * library (the folder it was imported to), else the audiobook library. Plex has only
+ * the audiobook library.
  */
 async function resolveScanLibraryId(
   backendMode: string,
@@ -30,9 +36,8 @@ async function resolveScanLibraryId(
   if (kind === 'ebook') {
     const ebookLibraryId = await configService.get('audiobookshelf.ebook_library_id');
     if (ebookLibraryId) return ebookLibraryId;
-  } else if (shelfLibraryId) {
-    return shelfLibraryId;
   }
+  if (shelfLibraryId) return shelfLibraryId;
   return configService.get('audiobookshelf.library_id');
 }
 

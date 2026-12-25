@@ -6,9 +6,7 @@
 import { prisma } from '../db';
 import type { RMABLogger } from '../utils/logger';
 import { getConfigService } from '../services/config.service';
-import { getJobQueueService } from '../services/job-queue.service';
 import { describeRefusal, MOUNT_CODES, type LinkRefusal } from '../utils/link-file';
-import { updateRequestUnlessStopped } from '../utils/request-stop-guard';
 import {
   FILE_PLACEMENT_KEY,
   LINK_FALLBACK_KEY,
@@ -18,6 +16,7 @@ import {
   type FilePlacement,
 } from '../utils/library-placement';
 import type { OrganizationResult } from '../utils/file-organizer';
+import { stopImport } from './organize-stop';
 
 export interface ImportLibrarySettings {
   placement: FilePlacement;
@@ -100,13 +99,7 @@ export function linkRefusedMessage(refusal: LinkRefusal, options: { manual?: boo
   return `Not imported: hard link not possible (${describeRefusal(refusal)}). Nothing was copied. ${advice}${stuck}`;
 }
 
-/**
- * Hard link only refused the book. A client download goes to `warn` with Retry (which
- * re-runs the import on the same download); a manual or bulk import fails (its folder and
- * choices exist only in the job). One notification, and only when the request was written:
- * a request cancelled or deleted meanwhile is left as it is. Returned, never thrown, so no
- * queue retry, no import-attempt count and no auto-block of a good release.
- */
+/** Hard link only refused the book: a client download waits in `warn` for Retry, a manual or bulk import fails (stopImport). */
 export async function refuseLinkedImport(
   requestId: string,
   result: Pick<OrganizationResult, 'linkLeftBehind'> & { linkRefused: LinkRefusal },
@@ -114,20 +107,5 @@ export async function refuseLinkedImport(
   logger: RMABLogger
 ): Promise<{ success: false; message: string; requestId: string }> {
   const message = linkRefusedMessage(result.linkRefused, { manual, leftBehind: result.linkLeftBehind });
-  if (!(await updateRequestUnlessStopped(requestId, { status: manual ? 'failed' : 'warn', errorMessage: message }))) {
-    logger.info('Request was cancelled or deleted during the import; left as it is');
-    return { success: false, message, requestId };
-  }
-  const request = await prisma.request.findUnique({
-    where: { id: requestId },
-    include: { audiobook: true, user: { select: { plexUsername: true } } },
-  });
-  if (request?.audiobook) {
-    await getJobQueueService()
-      .addNotificationJob('request_error', request.id, request.audiobook.title, request.audiobook.author, request.user?.plexUsername || 'Unknown User', message)
-      .catch((error: unknown) => {
-        logger.error('Failed to queue notification', { error: error instanceof Error ? error.message : String(error) });
-      });
-  }
-  return { success: false, message, requestId };
+  return stopImport(requestId, message, manual, logger);
 }

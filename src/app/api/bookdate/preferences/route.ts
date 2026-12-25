@@ -7,6 +7,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth, AuthenticatedRequest } from '@/lib/middleware/auth';
 import { prisma } from '@/lib/db';
 import { getConfigService } from '@/lib/services/config.service';
+import { currentBookDateLibrary } from '@/lib/bookdate/library-selection';
 import { RMABLogger } from '@/lib/utils/logger';
 import { readJsonBody } from '@/lib/utils/request-body';
 
@@ -52,7 +53,7 @@ async function getPreferences(req: AuthenticatedRequest) {
 
     return NextResponse.json({
       libraryScope: effectiveScope,
-      libraryId: user.bookDateLibraryId || null,
+      libraryId: await currentBookDateLibrary(user.bookDateLibraryId), // a library removed since counts as "all"
       favoriteBookIds: user.bookDateFavoriteBookIds ? JSON.parse(user.bookDateFavoriteBookIds) : [],
       customPrompt: user.bookDateCustomPrompt || '', // Always return empty string for UI
       onboardingComplete: user.bookDateOnboardingComplete || false,
@@ -131,12 +132,7 @@ async function updatePreferences(req: AuthenticatedRequest) {
     // Validate library selection (if provided): must be one of the configured
     // libraries. Empty/null means "all configured libraries".
     if (libraryId !== undefined && libraryId !== null && libraryId !== '') {
-      const configuredIds = await configService.getAudiobookshelfLibraryIds().catch(() => [] as string[]);
-      const plexConfig = backendMode === 'plex' ? await configService.getPlexConfig() : null;
-      const validIds = backendMode === 'audiobookshelf'
-        ? configuredIds
-        : (plexConfig?.libraryId ? [plexConfig.libraryId] : []);
-      if (!validIds.includes(libraryId)) {
+      if (!(await currentBookDateLibrary(libraryId))) {
         return NextResponse.json(
           { error: 'Invalid library selection' },
           { status: 400 }
@@ -167,6 +163,11 @@ async function updatePreferences(req: AuthenticatedRequest) {
       updateData.bookDateOnboardingComplete = onboardingComplete;
     }
 
+    // Suggestions made for another library no longer fit "Recommend from"
+    const before = libraryId !== undefined
+      ? await prisma.user.findUnique({ where: { id: userId }, select: { bookDateLibraryId: true } })
+      : null;
+
     // Update user preferences
     const updatedUser = await prisma.user.update({
       where: { id: userId },
@@ -179,6 +180,12 @@ async function updatePreferences(req: AuthenticatedRequest) {
         bookDateOnboardingComplete: true,
       },
     });
+
+    // Swiped ones stay, so the last swipe can still be undone
+    if (before && (before.bookDateLibraryId || null) !== (updatedUser.bookDateLibraryId || null)) {
+      const { count } = await prisma.bookDateRecommendation.deleteMany({ where: { userId, swipes: { none: {} } } });
+      logger.info(`Library selection changed: ${count} unswiped recommendations discarded`, { userId });
+    }
 
     return NextResponse.json({
       success: true,

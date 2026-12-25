@@ -8,57 +8,21 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth, requireAdmin, AuthenticatedRequest } from '@/lib/middleware/auth';
-import { prisma } from '@/lib/db';
 import { RMABLogger } from '@/lib/utils/logger';
 import { discoverAudiobooks, cleanSearchString } from '@/lib/utils/bulk-import-scanner';
-import { searchShelfStores } from '@/lib/services/audible-details-resolver';
+import { resolveAudiobookDetails, searchShelfStores } from '@/lib/services/audible-details-resolver';
 import { lookUpBookDetails } from '@/lib/services/request-book-details';
 import { getImportBlock, loadImportRoots, isInMediaFolder } from '@/lib/utils/bulk-import-checks';
+import { getImportRoots, isInImportRoots, normalizeImportPath } from '@/lib/utils/import-roots';
 import { readJsonBody } from '@/lib/utils/request-body';
+import { asinShaped } from '@/lib/utils/asin';
 import { catalogTitleFitsFolder, extractDigitAsinCandidate } from '@/lib/utils/bulk-import-asin';
 import { getConfigService } from '@/lib/services/config.service';
-import { getLanguageForRegion, type LanguageConfig } from '@/lib/constants/language-config';
+import { getLanguageForRegion } from '@/lib/constants/language-config';
 
 const logger = RMABLogger.create('API.Admin.BulkImport.Scan');
 
-const BOOKDROP_PATH = '/bookdrop';
 const AUDIBLE_SEARCH_DELAY_MS = 1500;
-
-/** Load allowed root directories from configuration. */
-async function getAllowedRoots(): Promise<string[]> {
-  const pathModule = await import('path');
-  const fs = await import('fs/promises');
-
-  const [downloadDirConfig, mediaDirConfig] = await Promise.all([
-    prisma.configuration.findUnique({ where: { key: 'download_dir' } }),
-    prisma.configuration.findUnique({ where: { key: 'media_dir' } }),
-  ]);
-
-  const roots: string[] = [];
-  if (downloadDirConfig?.value) {
-    roots.push(pathModule.resolve(downloadDirConfig.value).replace(/\\/g, '/'));
-  }
-  if (mediaDirConfig?.value) {
-    roots.push(pathModule.resolve(mediaDirConfig.value).replace(/\\/g, '/'));
-  }
-  try {
-    const stat = await fs.stat(BOOKDROP_PATH);
-    if (stat.isDirectory()) {
-      roots.push(pathModule.resolve(BOOKDROP_PATH).replace(/\\/g, '/'));
-    }
-  } catch {
-    /* not mounted */
-  }
-
-  return roots;
-}
-
-/** Check if a path is within allowed roots. */
-function isPathAllowed(normalizedPath: string, roots: string[]): boolean {
-  return roots.some(
-    (root) => normalizedPath === root || normalizedPath.startsWith(root + '/')
-  );
-}
 
 /** Delay helper for rate limiting. */
 function delay(ms: number): Promise<void> {
@@ -68,7 +32,6 @@ function delay(ms: number): Promise<void> {
 export async function POST(request: NextRequest) {
   return requireAuth(request, async (req: AuthenticatedRequest) => {
     return requireAdmin(req, async () => {
-      const pathModule = await import('path');
       const fs = await import('fs/promises');
 
       let body: any;
@@ -81,15 +44,18 @@ export async function POST(request: NextRequest) {
       }
 
       const { rootPath } = body;
+      // The shelf whose Audible stores the text search asks (the primary one when omitted)
+      const shelf = typeof body.shelf === 'string' ? body.shelf : undefined;
       if (!rootPath) {
         return NextResponse.json({ error: 'rootPath is required' }, { status: 400 });
       }
 
       // Validate path
-      const allowedRoots = await getAllowedRoots();
-      const normalizedPath = pathModule.resolve(rootPath).replace(/\\/g, '/');
+      const roots = await getImportRoots();
+      const allowedRoots = roots.map((root) => root.resolved);
+      const normalizedPath = normalizeImportPath(rootPath);
 
-      if (!isPathAllowed(normalizedPath, allowedRoots)) {
+      if (!isInImportRoots(normalizedPath, roots)) {
         return NextResponse.json(
           { error: 'Access denied: path outside allowed directories' },
           { status: 403 }
@@ -149,8 +115,6 @@ export async function POST(request: NextRequest) {
             // Phase 2: Match each audiobook against Audible
             const importRoots = await loadImportRoots();
             const results: any[] = [];
-            // Region language, read once, and only when a folder holds an all-digit ASIN candidate
-            let candidateLangConfig: LanguageConfig | null = null;
 
             for (let i = 0; i < audiobooks.length; i++) {
               if (abortController.signal.aborted) break;
@@ -190,9 +154,11 @@ export async function POST(request: NextRequest) {
                   const candidate = extractDigitAsinCandidate(book.folderName);
                   if (candidate) {
                     try {
-                      const candidateResult = await lookUpBookDetails(candidate, { fillSeries: false });
+                      const resolved = asinShaped(candidate) ? await resolveAudiobookDetails(candidate, undefined, { fillSeries: false }) : null;
+                      const candidateResult = resolved?.audiobook;
                       if (candidateResult) {
-                        candidateLangConfig ??= getLanguageForRegion(await getConfigService().getAudibleRegion());
+                        // Compared in the language of the store that answered
+                        const candidateLangConfig = getLanguageForRegion(resolved.region ?? await getConfigService().getAudibleRegion());
                         if (catalogTitleFitsFolder(candidateResult.title, book.folderName, candidateLangConfig)) {
                           match = candidateResult;
                           extractedAsin = candidate;
@@ -215,7 +181,7 @@ export async function POST(request: NextRequest) {
                     ? cleanSearchString(book.folderName)
                     : book.searchTerm;
                   // The files are already on disk: match them in any language
-                  match = (await searchShelfStores(textSearchTerm))[0] ?? null;
+                  match = (await searchShelfStores(textSearchTerm, shelf))[0] ?? null;
                 }
 
                 if (match) {

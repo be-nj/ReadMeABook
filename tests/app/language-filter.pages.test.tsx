@@ -162,10 +162,35 @@ describe('series search page', () => {
   });
 });
 
+describe('search page: a store that does not answer', () => {
+  it('is named, stays out of the next page, and Try again repeats the search', async () => {
+    const urls: string[] = [];
+    let ukAnswers = false;
+    api.fetcher = async (url) => {
+      if (!url.startsWith('/api/audiobooks/search')) return {};
+      urls.push(url);
+      return { success: true, results: [{ asin: `B0PAGE000${pageOf(url)}` }], totalResults: 1, hasMore: true, ...(!ukAnswers && { failedRegions: ['uk'] }) };
+    };
+    await search('missing store');
+    await waitFor(() => expect(screen.getByText(/Audible United Kingdom did not answer/)).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
+    await waitFor(() => expect(screen.getByText('B0PAGE0002')).toBeInTheDocument());
+    expect(new URL(urls.at(-1)!, 'http://x').searchParams.get('without')).toBe('uk');
+
+    ukAnswers = true;
+    urls.length = 0;
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(screen.queryByText(/did not answer/)).not.toBeInTheDocument());
+    expect(urls.map(pageOf)).toEqual([1, 2]);
+    expect(urls.every((url) => !url.includes('without='))).toBe(true);
+  });
+});
+
 describe('series detail page', () => {
   const detail = (books: Array<{ asin: string }>, extra: object) => ({
     success: true,
-    series: { asin: 'B0SERIES01', title: 'Saga', bookCount: 120, tags: [], books, similarSeries: [], audibleUrl: '', hasMore: true, page: 1 },
+    series: { asin: 'B0SERIES01', title: 'Saga', bookCount: 120, tags: [], books, similarSeries: [], audibleUrl: '', hasMore: true, page: 1, region: 'de' },
     hasMore: true,
     page: 1,
     ...extra,
@@ -197,6 +222,15 @@ describe('series detail page', () => {
     expect(screen.queryAllByText(/of 120/)).toHaveLength(0);
     expect(screen.getByText('(2 titles)')).toBeInTheDocument();
     expect(screen.getByText('2 books loaded')).toBeInTheDocument();
+  });
+
+  it('later pages are read from the store that answered page 1', async () => {
+    const urls: string[] = [];
+    const body = detail([{ asin: 'B0EN000001' }], {});
+    await detailPage(body);
+    api.fetcher = async (url) => { urls.push(url); return body; };
+    fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
+    await waitFor(() => expect(urls).toEqual(['/api/series/B0SERIES01?page=2&region=de']));
   });
 
   it("off: the header and bar still count against Audible's total", async () => {

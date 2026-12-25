@@ -2,10 +2,11 @@
  * Component: Bulk Import Match API (Change match / Find match on the review screen)
  * Documentation: documentation/features/bulk-import.md
  *
- * GET /api/admin/bulk-import/match?q=<title, author or ASIN>. Admin session only: an API token is
+ * GET /api/admin/bulk-import/match?q=<title, author or ASIN>[&shelf=<libraryId>]. Admin session only: an API token is
  * refused by requireAuth because this path is not on the token allowlist. A typed ASIN resolves
  * the way the import does (audiobooks row, Audible cache, live); anything else runs an Audible
- * search with no language filter (the files are already on disk). Each result carries the scan's
+ * search in that shelf's stores (the primary shelf's when omitted) with no language filter (the files
+ * are already on disk). Each result carries the scan's
  * flags, so books the import would refuse show but can't be picked.
  */
 
@@ -47,7 +48,7 @@ export async function GET(request: NextRequest) {
           const resolved = await resolveBookByAsin(asin, { fillSeries: false });
           books = resolved ? [resolved.match] : [];
         } else {
-          const found = await searchShelfStores(q);
+          const found = await searchShelfStores(q, request.nextUrl.searchParams.get('shelf') || undefined);
           books = found.slice(0, MATCH_RESULT_LIMIT).map((b) => ({
             asin: b.asin, title: b.title, author: b.author, narrator: b.narrator,
             coverArtUrl: b.coverArtUrl, durationMinutes: b.durationMinutes,

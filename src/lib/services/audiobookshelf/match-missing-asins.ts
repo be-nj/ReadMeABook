@@ -12,6 +12,7 @@ import { prisma } from '@/lib/db';
 import { RMABLogger } from '@/lib/utils/logger';
 import { generateFilesHash } from '@/lib/utils/files-hash';
 import type { LibraryItem } from '@/lib/services/library/ILibraryService';
+import type { AudibleRegion } from '@/lib/types/audible';
 import { ASIN_PATTERN } from '@/lib/utils/asin';
 import { getABSItem, triggerABSItemMatch, type ABSMatchOutcome } from './api';
 
@@ -89,12 +90,14 @@ export async function storeMatchedAsin(
 
 /**
  * Match every ABS item that was listed without an ASIN and read the ASIN back.
+ * `region`: the home store of the items' shelf (multi-library), else the configured one.
  * Per item: errors are logged and the loop continues.
  */
 export async function matchItemsWithoutAsin(
   items: LibraryItem[],
   logger: RMABLogger,
-  label = 'items'
+  label = 'items',
+  region?: AudibleRegion
 ): Promise<MatchMissingAsinsResult> {
   const itemsWithoutAsin = items.filter(item => !item.asin && item.externalId);
   const result: MatchMissingAsinsResult = {
@@ -142,7 +145,7 @@ export async function matchItemsWithoutAsin(
       }
 
       // 4. Trigger metadata match (with ASIN if matched, undefined if not)
-      const outcome = await triggerABSItemMatch(item.externalId, matchedAsin);
+      const outcome = await (region ? triggerABSItemMatch(item.externalId, matchedAsin, region) : triggerABSItemMatch(item.externalId, matchedAsin));
 
       if (matchedAsin) {
         logger.info(`Triggered metadata match with ASIN ${matchedAsin} for: "${item.title}"`);

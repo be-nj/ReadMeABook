@@ -70,6 +70,7 @@
 - **Search filters (Title / Author / Narrator on /search, `title`/`author`/`narrator` API params)** → [integrations/audible.md](integrations/audible.md#search-filters-title--author--narrator), [frontend/components.md](frontend/components.md) (SearchFilterPanel, Search Page)
 - **Series search (catalog API, ranking, book counts, error state)** → [integrations/audible-series-search.md](integrations/audible-series-search.md)
 - **Audible regions, language configs, adding a region, changing region** → [integrations/audible.md](integrations/audible.md#region-configuration)
+- **Runtime and language for release searches of any shelf** → [integrations/audible.md](integrations/audible.md#region-configuration)
 - **Audible language filter (admin setting, hidden counts, BookDate/shelf sync single pick)** → [integrations/audible-language-filter.md](integrations/audible-language-filter.md)
 
 ## E-book Support (First-Class)
@@ -151,6 +152,7 @@
 - **Configuration, OpenAI/Claude integration** → [features/bookdate.md](features/bookdate.md)
 - **Library scopes (full, rated, favorites)** → [features/bookdate.md](features/bookdate.md)
 - **Pick my favorites (book selection modal)** → [features/bookdate.md](features/bookdate.md)
+- **"Recommend from" one library (`/api/bookdate/libraries`)** → [features/bookdate.md](features/bookdate.md)
 - **Setup wizard integration, settings** → [features/bookdate.md](features/bookdate.md)
 - **Card stack animations (3-card stack, swipe animations)** → [features/bookdate-animations.md](features/bookdate-animations.md)
 - **Library thumbnail caching** → [features/library-thumbnail-cache.md](features/library-thumbnail-cache.md)
@@ -181,9 +183,9 @@
 - **Environment variables, volumes** → [deployment/docker.md](deployment/docker.md)
 - **TLS errors after upgrading to Node 24 (`dh key too small`, `EE certificate key too weak`, `Issuer.discover() failed.`, SABnzbd/NZBGet "SSL/TLS certificate error")** → [deployment/unified.md](deployment/unified.md#tls-errors-after-upgrading-to-node-24)
 - **Volume mapping (download clients)** → [deployment/volume-mapping.md](deployment/volume-mapping.md)
-- **Fork CI/CD (GitHub Actions → ghcr `:multilib` → Komodo auto-update)** → [deployment/fork-ci.md](deployment/fork-ci.md)
+- **Fork CI/CD (GitHub Actions → ghcr `:multilib` → manual Komodo deploy)** → [deployment/fork-ci.md](deployment/fork-ci.md)
 - **Database setup (Prisma), migrations** → [deployment/docker.md](deployment/docker.md)
-- **CI workflows (GitHub Actions), tag-only image publishing, action SHA pins** → [deployment/ci-workflows.md](deployment/ci-workflows.md)
+- **CI workflows (GitHub Actions), image publishing (tags, fork branch), action SHA pins** → [deployment/ci-workflows.md](deployment/ci-workflows.md)
 
 ## Testing
 - **Backend unit test framework, scripts** [testing.md](testing.md)
@@ -260,6 +262,7 @@
 **"Why does a home section still show its old books after a refresh?"** → [features/home-sections.md](features/home-sections.md#refresh-processor-unified-storage) (a fetch with no books keeps the previous list; empty category scrapes fall back to the catalog API, [integrations/audible.md](integrations/audible.md#nightly-refresh-html--htmlclient-baseurl-wwwaudibletld))
 **"How do I add category sections to the home page?"** → [features/home-sections.md](features/home-sections.md)
 **"Does a deleted user's shelf or watched list still create requests?"** → No (#504): [backend/services/goodreads-sync.md](backend/services/goodreads-sync.md#deleted-users-504), [features/watched-lists.md](features/watched-lists.md), [backend/services/scheduler.md](backend/services/scheduler.md) (find_missing_ebooks)
+**"What are the rules for saving Audiobookshelf libraries (shelves)?"** → [settings-pages.md](settings-pages.md#audiobookshelf-libraries-shelves)
 **"How do Goodreads shelves work?"** → [backend/services/goodreads-sync.md](backend/services/goodreads-sync.md)
 **"Why does my Goodreads shelf return 404 / not sync?"** → Goodreads ended shelf RSS feeds (#514): [backend/services/goodreads-sync.md](backend/services/goodreads-sync.md#feeds-ended-514)
 **"How do Hardcover shelves work?"** → [backend/services/hardcover-sync.md](backend/services/hardcover-sync.md)

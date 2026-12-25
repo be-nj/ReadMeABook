@@ -17,15 +17,16 @@ import { createPrismaMock } from '../helpers/prisma';
 
 const prismaMock = createPrismaMock();
 const jobQueueMock = vi.hoisted(() => ({ addNotificationJob: vi.fn(() => Promise.resolve()) }));
-const configMock = vi.hoisted(() => ({ getBackendMode: vi.fn(), get: vi.fn() }));
+const configMock = vi.hoisted(() => ({ getBackendMode: vi.fn(), get: vi.fn(), getShelves: vi.fn(async (): Promise<unknown[]> => []) }));
+const triggerLibraryScanMock = vi.hoisted(() => vi.fn());
 const organizerHolder = vi.hoisted(() => ({ media: '', temp: '' }));
 
 vi.mock('@/lib/db', () => ({ prisma: prismaMock }));
 vi.mock('@/lib/utils/file-organizer', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/utils/file-organizer')>();
-  return { ...actual, getFileOrganizer: async () => new actual.FileOrganizer(organizerHolder.media, organizerHolder.temp) };
+  return { ...actual, getFileOrganizer: async (mediaDir?: string | null) => new actual.FileOrganizer(mediaDir ?? organizerHolder.media, organizerHolder.temp) };
 });
-vi.mock('@/lib/services/library', () => ({ getLibraryService: () => ({ triggerLibraryScan: vi.fn() }) }));
+vi.mock('@/lib/services/library', () => ({ getLibraryService: () => ({ triggerLibraryScan: triggerLibraryScanMock }) }));
 vi.mock('@/lib/services/config.service', () => ({ getConfigService: () => configMock }));
 vi.mock('@/lib/services/job-queue.service', () => ({ getJobQueueService: () => jobQueueMock }));
 vi.mock('@/lib/services/download-client-manager.service', () => ({
@@ -94,6 +95,7 @@ describe('ebook organize: placement record (real FileOrganizer + placeFile)', ()
     });
     configMock.getBackendMode.mockResolvedValue('audiobookshelf');
     configMock.get.mockResolvedValue(null);
+    configMock.getShelves.mockResolvedValue([]);
   });
 
   afterEach(() => {
@@ -128,6 +130,35 @@ describe('ebook organize: placement record (real FileOrganizer + placeFile)', ()
     expectDelivered();
     expect(recordWrites()).toEqual([[]]);
     expect(fs.readFileSync(path.join(target, 'Book.epub'), 'utf8')).toBe(inLibrary);
+  });
+
+  describe('book on a shelf (multi-library)', () => {
+    let shelfDir: string;
+    beforeEach(() => {
+      shelfDir = path.join(root, 'shelf-b');
+      configMock.getShelves.mockResolvedValue([
+        { libraryId: 'lib-b', language: 'de', audience: 'adult', region: 'de', regions: ['de'], mediaPath: shelfDir, isPrimary: true },
+      ]);
+      prismaMock.audiobook.findUnique.mockResolvedValue({
+        id: 'ab-1', title: 'Book', author: 'Author', narrator: null, audibleAsin: null, year: 2020, shelfLibraryId: 'lib-b', shelfMediaPath: shelfDir,
+      });
+      fs.writeFileSync(path.join(source, 'Book.epub'), 'downloaded epub');
+    });
+    const settings = (values: Record<string, string>) => configMock.get.mockImplementation(async (key: string) => values[key] ?? null);
+
+    it("the ebook goes into the shelf's folder and its library is scanned", async () => {
+      settings({ 'audiobookshelf.trigger_scan_after_import': 'true', 'audiobookshelf.library_id': 'lib-a' });
+      expect((await runOrganize(false)).success).toBe(true);
+      expect(fs.existsSync(path.join(shelfDir, 'Author', 'Book', 'Book.epub'))).toBe(true);
+      expect(triggerLibraryScanMock).toHaveBeenCalledWith('lib-b');
+    });
+
+    it('with an ebook library of its own it goes to media_dir and that library is scanned', async () => {
+      settings({ 'audiobookshelf.trigger_scan_after_import': 'true', 'audiobookshelf.ebook_library_id': 'lib-ebooks' });
+      expect((await runOrganize(false)).success).toBe(true);
+      expect(fs.existsSync(path.join(target, 'Book.epub'))).toBe(true);
+      expect(triggerLibraryScanMock).toHaveBeenCalledWith('lib-ebooks');
+    });
   });
 
   it('identical in place: a Manual Import of the library copy itself records nothing', async () => {

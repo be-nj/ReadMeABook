@@ -12,7 +12,7 @@ import { NextRequest } from 'next/server';
 import { createPrismaMock } from '../helpers/prisma';
 
 const prismaMock = createPrismaMock();
-const audibleMock = vi.hoisted(() => ({ getAudiobookDetails: vi.fn(), search: vi.fn() }));
+const audibleMock = vi.hoisted(() => ({ getAudiobookDetails: vi.fn(), search: vi.fn(), getRegion: () => 'us' }));
 const region = vi.hoisted(() => ({ value: 'us' }));
 
 vi.mock('@/lib/db', () => ({ prisma: prismaMock }));
@@ -24,7 +24,7 @@ vi.mock('@/lib/middleware/auth', () => ({
   requireAdmin: (_req: unknown, handler: () => unknown) => handler(),
 }));
 vi.mock('@/lib/integrations/audible.service', () => ({ getAudibleService: () => audibleMock }));
-vi.mock('@/lib/services/config.service', () => ({ getConfigService: () => ({ getAudibleRegion: async () => region.value }) }));
+vi.mock('@/lib/services/config.service', () => ({ getConfigService: () => ({ getAudibleRegion: async () => region.value, getShelves: async () => [] }) }));
 
 async function get(q: string | null) {
   const { GET } = await import('@/app/api/admin/bulk-import/match/route');

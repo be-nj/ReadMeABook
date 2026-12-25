@@ -8,11 +8,11 @@
  *
  * Rules (see ADR-0001 / CONTEXT.md):
  *  - Language must match a shelf. No cross-language fallback — a book whose
- *    language matches no shelf returns null (the caller asks the user to pick).
+ *    language matches no shelf returns null (the dialog asks for a shelf; without one the request waits for an admin).
  *  - Audience falls back *upward* only (kids < teen < adult): a book is never
  *    placed into a shelf for a younger audience than its own tier. If only
  *    younger shelves exist for the language, returns null (unsafe → manual).
- *  - Among equally-good candidates, the primary shelf wins, else the first.
+ *  - Among equally-good candidates, the primary shelf wins, else the first. The primary shelf is no fallback.
  */
 
 import type { Shelf, ShelfAudience } from '@/lib/services/config.service';
@@ -59,6 +59,7 @@ export function normalizeLanguage(raw?: string | null): string {
   if (v === 'de' || v.startsWith('deu') || v.startsWith('ger')) return 'de';
   if (v === 'es' || v.startsWith('spa') || v.startsWith('esp')) return 'es';
   if (v === 'fr' || v.startsWith('fre') || v.startsWith('fra')) return 'fr';
+  if (v === 'it' || v.startsWith('ita')) return 'it';
   // Already a 2-letter code we don't special-case: keep it.
   if (/^[a-z]{2}$/.test(v)) return v;
   return '';

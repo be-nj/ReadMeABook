@@ -13,6 +13,7 @@
 
 import * as fs from 'fs/promises';
 import * as path from 'path';
+import { ownLibraryRecords } from './library-records';
 import { prisma } from '../db';
 import { RMABLogger } from '../utils/logger';
 import { canonicalPath, UnsafeDeleteError } from '../utils/delete-guard';
@@ -325,18 +326,18 @@ export async function deleteBackendItem(
 
 /**
  * Delete the book's plex_library records so it shows as not available
- * (ASIN match first, as the availability check does; then exact title/author).
+ * (ASIN match first, as the availability check does; then exact title/author). A copy in
+ * another shelf's library keeps its record (ownLibraryRecords).
  */
-export async function deleteLibraryRecords(book: { title: string; author: string; audibleAsin: string | null }): Promise<void> {
+export async function deleteLibraryRecords(book: { title: string; author: string; audibleAsin: string | null; absItemId?: string | null }): Promise<void> {
   try {
     let deletedCount = 0;
-    if (book.audibleAsin) {
-      const result = await prisma.plexLibrary.deleteMany({
-        where: { OR: [{ asin: book.audibleAsin }, { plexGuid: { contains: book.audibleAsin } }] },
-      });
+    const records = await ownLibraryRecords(book);
+    if (records) {
+      const result = await prisma.plexLibrary.deleteMany({ where: records });
       deletedCount = result.count;
       if (deletedCount > 0) {
-        logger.info(`Deleted ${deletedCount} plex_library record(s) by ASIN "${book.audibleAsin}" for "${book.title}"`);
+        logger.info(`Deleted ${deletedCount} plex_library record(s) of ASIN "${book.audibleAsin ?? 'none'}" for "${book.title}"`);
       }
     }
     if (deletedCount === 0) {

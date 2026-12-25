@@ -14,11 +14,13 @@ import { getJobQueueService } from '@/lib/services/job-queue.service';
 import { RMABLogger } from '@/lib/utils/logger';
 import type { AudibleAudiobook } from '@/lib/integrations/audible.service';
 import { lookUpBookDetails } from '@/lib/services/request-book-details';
-import { resolveShelfForSavedBook } from '@/lib/services/request-shelf';
+import { resolveShelfForSavedBook, SHELF_CHOICE_REQUIRED } from '@/lib/services/request-shelf';
+import { getImportRoots, isInImportRoots, normalizeImportPath } from '@/lib/utils/import-roots';
 import { readJsonBody } from '@/lib/utils/request-body';
 import { resolveManualSelection } from '@/lib/utils/disc-layout-fs';
 import { claimImportRequest, resolveEbookSelection, resolveImportTarget } from '@/lib/services/manual-import.service';
 import { refuseAccessRequest } from '@/lib/services/access-request-guard';
+import { findRuntimeWarning } from '@/lib/processors/organize-edition-check';
 
 const logger = RMABLogger.create('API.Admin.ManualImport');
 
@@ -26,7 +28,6 @@ export async function POST(request: NextRequest) {
   return requireAuth(request, async (req: AuthenticatedRequest) => {
     return requireAdmin(req, async () => {
       try {
-        const pathModule = await import('path');
         const fs = await import('fs/promises');
 
         const bodyResult = await readJsonBody(request);
@@ -67,36 +68,11 @@ export async function POST(request: NextRequest) {
           );
         }
 
-        // Load allowed roots
-        const BOOKDROP_PATH = '/bookdrop';
-        const downloadDirConfig = await prisma.configuration.findUnique({
-          where: { key: 'download_dir' },
-        });
-        const mediaDirConfig = await prisma.configuration.findUnique({
-          where: { key: 'media_dir' },
-        });
-
-        const allowedRoots: string[] = [];
-        if (downloadDirConfig?.value) {
-          allowedRoots.push(pathModule.resolve(downloadDirConfig.value).replace(/\\/g, '/'));
-        }
-        if (mediaDirConfig?.value) {
-          allowedRoots.push(pathModule.resolve(mediaDirConfig.value).replace(/\\/g, '/'));
-        }
-        try {
-          const bookdropStat = await fs.stat(BOOKDROP_PATH);
-          if (bookdropStat.isDirectory()) {
-            allowedRoots.push(pathModule.resolve(BOOKDROP_PATH).replace(/\\/g, '/'));
-          }
-        } catch {
-          /* not mounted */
-        }
-
-        // Normalize and validate path
-        const normalizedPath = pathModule.resolve(folderPath).replace(/\\/g, '/');
-        const isAllowed = allowedRoots.some(
-          (root) => normalizedPath === root || normalizedPath.startsWith(root + '/')
-        );
+        // Normalize and validate path against the import roots
+        const importRoots = await getImportRoots();
+        const allowedRoots = importRoots.map((root) => root.resolved);
+        const normalizedPath = normalizeImportPath(folderPath);
+        const isAllowed = isInImportRoots(normalizedPath, importRoots);
 
         if (!isAllowed) {
           return NextResponse.json(
@@ -281,7 +257,16 @@ export async function POST(request: NextRequest) {
           details: async () => (bookAsin ? lookUp(bookAsin) : null),
         }) : null;
         if (shelf && !shelf.ok) {
-          return NextResponse.json({ error: shelf.message }, { status: 409 });
+          return NextResponse.json({ error: shelf.message, code: 'UnsafeAudienceOverride' }, { status: 409 });
+        }
+        if (shelf?.needsChoice) {
+          return NextResponse.json({ error: SHELF_CHOICE_REQUIRED, code: 'ShelfRequired' }, { status: 409 });
+        }
+
+        // Only a warning: the admin confirms in the dialog and the import starts
+        if (kind === 'audiobook' && body.acceptRuntime !== true) {
+          const warning = await findRuntimeWarning(normalizedPath, validatedFiles, bookAsin, async () => (bookAsin ? lookUp(bookAsin) : null), logger);
+          if (warning) return NextResponse.json({ error: warning, code: 'RuntimeMismatch' }, { status: 409 });
         }
 
         // Recycle or create the request of this type; an ebook import never touches the audiobook request

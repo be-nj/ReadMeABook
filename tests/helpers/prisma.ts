@@ -38,7 +38,8 @@ export const createPrismaMock = () => ({
   user: createModelMock(),
   request: createModelMock(),
   audiobook: createModelMock(),
-  downloadHistory: createModelMock(),
+  // No held downloads unless a test says so (every automatic search asks for them)
+  downloadHistory: { ...createModelMock(), findMany: vi.fn((): Promise<unknown[]> => Promise.resolve([])) },
   plexLibrary: createModelMock(),
   audibleCache: createModelMock(),
   job: createModelMock(),

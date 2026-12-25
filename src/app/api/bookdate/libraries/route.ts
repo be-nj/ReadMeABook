@@ -10,31 +10,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth, AuthenticatedRequest } from '@/lib/middleware/auth';
 import { getConfigService } from '@/lib/services/config.service';
+import { fetchLibraryNames } from '@/lib/services/shelf-labels';
 import { RMABLogger } from '@/lib/utils/logger';
 
 const logger = RMABLogger.create('API.BookDate.Libraries');
-
-/** Best-effort map of Audiobookshelf library id -> display name. */
-async function fetchAbsLibraryNames(): Promise<Record<string, string>> {
-  try {
-    const config = getConfigService();
-    const serverUrl = await config.get('audiobookshelf.server_url');
-    const apiToken = await config.get('audiobookshelf.api_token');
-    if (!serverUrl || !apiToken) return {};
-    const res = await fetch(`${serverUrl.replace(/\/$/, '')}/api/libraries`, {
-      headers: { Authorization: `Bearer ${apiToken}` },
-    });
-    if (!res.ok) return {};
-    const data = await res.json();
-    const map: Record<string, string> = {};
-    for (const lib of data.libraries || []) {
-      if (lib?.id) map[lib.id] = lib.name || lib.id;
-    }
-    return map;
-  } catch {
-    return {};
-  }
-}
 
 async function getLibraries(_req: AuthenticatedRequest) {
   try {
@@ -43,7 +22,7 @@ async function getLibraries(_req: AuthenticatedRequest) {
 
     if (backendMode === 'audiobookshelf') {
       const ids = await config.getAudiobookshelfLibraryIds();
-      const names = await fetchAbsLibraryNames();
+      const names = await fetchLibraryNames();
       return NextResponse.json({
         libraries: ids.map((id) => ({ libraryId: id, name: names[id] || id })),
       });

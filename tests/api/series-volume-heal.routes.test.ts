@@ -53,7 +53,7 @@ describe('catalog routes with the heal', () => {
       m.order.push('heal');
       return rows.map((r) => ({ ...r, healed: true }));
     });
-    m.scrapeSeriesPage.mockResolvedValue({ asin: SERIES, title: 'Series', books, hasMore: false, page: 1 });
+    m.scrapeSeriesPage.mockResolvedValue({ asin: SERIES, title: 'Series', bookCount: 2, books, hasMore: false, page: 1, region: 'de' });
     m.search.mockResolvedValue({ query: 'q', results: books, totalResults: 2, page: 1, hasMore: false });
     m.searchByAuthorAsin.mockResolvedValue({ books, hasMore: false, page: 1, totalResults: 2 });
   });
@@ -64,7 +64,7 @@ describe('catalog routes with the heal', () => {
 
     expect(res.status).toBe(200);
     expect((await res.json()).series.books.map((b: { healed?: boolean }) => b.healed)).toEqual([true, true]);
-    expect(m.heal).toHaveBeenCalledWith(books, SERIES);
+    expect(m.heal).toHaveBeenCalledWith(books.map((b) => ({ ...b, region: 'de' })), SERIES, 'de');
     expect(m.order).toEqual(['heal', 'collapse']);
   });
 

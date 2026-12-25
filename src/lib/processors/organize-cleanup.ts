@@ -8,6 +8,7 @@ import { RMABLogger } from '../utils/logger';
 import type { ConfigurationService } from '../services/config.service';
 import { getDownloadClientManager } from '../services/download-client-manager.service';
 import { CLIENT_PROTOCOL_MAP, DownloadClientType } from '../interfaces/download-client.interface';
+import { resolveExistingPath } from '../utils/resolve-existing-path';
 import { assertSafeToDelete, DeleteGuardContext, UnsafeDeleteError } from '../utils/delete-guard';
 import { collectGuardRoots, guardAllows, planDownloadCleanup, sweepEmptyParents } from './organize-cleanup-guard';
 import { chooseCleanupMode, removeImportedFilesOnly } from './shared-category-cleanup';
@@ -44,6 +45,19 @@ export interface DownloadCleanupParams {
  */
 async function sourceRemovalBlocker(sourcePath: string, evidence: ImportEvidence): Promise<string | null> {
   return folderRemovalBlocker(evidence) ?? (await rewalkBlocker(sourcePath, evidence));
+}
+
+/**
+ * The entry on disk the import read from: a client can report a name with a trailing space or dot
+ * that the filesystem dropped. Another path is used only when the imported files came from it.
+ */
+async function importedSourcePath(downloadPath: string, evidence: ImportEvidence): Promise<string> {
+  const resolved = await resolveExistingPath(downloadPath).catch(() => downloadPath);
+  if (resolved === downloadPath) return downloadPath;
+  const key = sourceKey(resolved);
+  const readFromIt = evidence.inventory.files.length > 0
+    && evidence.inventory.files.every((file) => sourceKey(file) === key || sourceKey(path.dirname(file)) === key || sourceKey(file).startsWith(`${key}/`));
+  return readFromIt ? resolved : downloadPath;
 }
 
 /**
@@ -108,17 +122,18 @@ export async function cleanupDownloadAfterOrganize(params: DownloadCleanupParams
       return;
     }
     const { downloadHistory } = plan;
+    const sourcePath = await importedSourcePath(downloadPath, evidence);
 
     // Only remove what verifiably reached the library; otherwise keep the
     // download and leave it in the client's history
-    const blocker = await sourceRemovalBlocker(downloadPath, evidence);
+    const blocker = await sourceRemovalBlocker(sourcePath, evidence);
     if (blocker) {
       logger.warn(`Download cleanup skipped: ${blocker}; download kept`);
       return;
     }
 
     const roots = await collectGuardRoots();
-    const deletePath = await guardAllows(downloadPath, { ...roots, targetPath }, logger, 'Download cleanup');
+    const deletePath = await guardAllows(sourcePath, { ...roots, targetPath }, logger, 'Download cleanup');
     if (!deletePath) {
       return;
     }
@@ -144,7 +159,7 @@ export async function cleanupDownloadAfterOrganize(params: DownloadCleanupParams
       if (stats.isDirectory()) {
         if (cleanup.mode === 'careful') {
           // Not ReadMeABook's own category: the folder may hold another app's files
-          await removeImportedFilesOnly(downloadPath, deletePath, evidence, logger);
+          await removeImportedFilesOnly(sourcePath, deletePath, evidence, logger);
         } else {
           await fs.rm(deletePath, { recursive: true, force: true });
           logger.info(`Removed directory: ${deletePath}`);

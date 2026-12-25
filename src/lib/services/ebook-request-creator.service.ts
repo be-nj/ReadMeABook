@@ -15,7 +15,7 @@
 import { prisma } from '@/lib/db';
 import { getJobQueueService } from '@/lib/services/job-queue.service';
 import { findPlexMatch } from '@/lib/utils/audiobook-matcher';
-import { getAudibleService } from '@/lib/integrations/audible.service';
+import { lookUpBookDetails } from '@/lib/services/request-book-details';
 import { RMABLogger } from '@/lib/utils/logger';
 
 const logger = RMABLogger.create('EbookRequestCreator');
@@ -104,10 +104,9 @@ export async function createEbookRequestForUser(userId: string, asin: string): P
 
     // First, check if the audiobook is available in Plex library
     // This works even for books imported outside RMAB
-    const audibleService = getAudibleService();
     let audibleData = null;
     try {
-      audibleData = await audibleService.getAudiobookDetails(asin);
+      audibleData = await lookUpBookDetails(asin);
     } catch (error) {
       logger.warn(`Failed to fetch Audible data for ASIN ${asin}: ${error instanceof Error ? error.message : 'Unknown error'}`);
     }

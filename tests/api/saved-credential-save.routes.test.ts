@@ -25,7 +25,7 @@ vi.mock('@/lib/db', () => ({
 }));
 vi.mock('@/lib/integrations/indexer-server-detect', () => ({ detectIndexerServer: async () => ({ serverType: 'prowlarr', answered: true }) }));
 vi.mock('@/lib/services/config.service', () => ({
-  getConfigService: () => ({ get: async (key: string) => config.values[key] ?? null, setMany: setManyMock, clearCache: clearCacheMock }),
+  getConfigService: () => ({ get: async (key: string) => config.values[key] ?? null, setMany: setManyMock, setManyAtomic: setManyMock, clearCache: clearCacheMock }),
 }));
 vi.mock('@/lib/services/encryption.service', () => ({
   getEncryptionService: () => ({

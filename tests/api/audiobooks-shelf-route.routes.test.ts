@@ -4,6 +4,15 @@
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { createPrismaMock } from '../helpers/prisma';
+
+const prismaMock = createPrismaMock();
+const auth = vi.hoisted(() => ({ loggedIn: true }));
+vi.mock('@/lib/db', () => ({ prisma: prismaMock }));
+vi.mock('@/lib/middleware/auth', () => ({
+  requireAuth: (_req: unknown, handler: (r: unknown) => unknown) =>
+    auth.loggedIn ? handler({ user: { id: 'user-1', role: 'user' } }) : new Response(null, { status: 401 }),
+}));
 
 const getShelvesMock = vi.hoisted(() => vi.fn());
 const getConfigMock = vi.hoisted(() => vi.fn());
@@ -29,6 +38,8 @@ async function callRoute(asin: string) {
 describe('GET /api/audiobooks/[asin]/shelf-route', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    auth.loggedIn = true;
+    prismaMock.audiobook.findFirst.mockResolvedValue(null);
     getShelvesMock.mockResolvedValue(SHELVES);
     getDetailsMock.mockResolvedValue({ language: 'German', genres: ['Roman'] });
     // ABS library-name fetch: no server configured -> labels fall back to ids.
@@ -83,5 +94,22 @@ describe('GET /api/audiobooks/[asin]/shelf-route', () => {
     // No language derived -> no language match, but the call succeeds.
     expect(data.resolved).toBeNull();
     expect(data.shelves).toHaveLength(2);
+  });
+
+  it('needs a login', async () => {
+    auth.loggedIn = false;
+    expect((await callRoute('B00TEST001')).status).toBe(401);
+    expect(getShelvesMock).not.toHaveBeenCalled();
+  });
+
+  it('shows the shelf saved on the book, and ignores one that is no longer configured', async () => {
+    prismaMock.audiobook.findFirst.mockResolvedValue({ shelfLibraryId: 'en-lib', shelfMediaPath: '/m/en' });
+    expect((await (await callRoute('B00TEST001')).json()).resolved).toEqual({ libraryId: 'en-lib' });
+    prismaMock.audiobook.findFirst.mockResolvedValue({ shelfLibraryId: 'gone', shelfMediaPath: '/m/gone' });
+    expect((await (await callRoute('B00TEST001')).json()).resolved).toEqual({ libraryId: 'de-lib' });
+  });
+
+  it('sends no server paths', async () => {
+    expect(JSON.stringify(await (await callRoute('B00TEST001')).json())).not.toContain('/m/');
   });
 });

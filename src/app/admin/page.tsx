@@ -7,13 +7,14 @@
 
 import useSWR, { mutate } from 'swr';
 import Link from 'next/link';
-import { authenticatedFetcher, fetchJSON } from '@/lib/utils/api';
+import { authenticatedFetcher, fetchJSON, type FetchJSONError } from '@/lib/utils/api';
 import { MetricCard } from './components/MetricCard';
 import { ActiveDownloadsTable } from './components/ActiveDownloadsTable';
 import { RecentRequestsTable } from './components/RecentRequestsTable';
 import { ToastProvider, useToast } from '@/components/ui/Toast';
 import { ReportedIssuesSection } from './components/ReportedIssuesSection';
 import { ApprovalCardBook } from './components/ApprovalCardBook';
+import { ApprovalShelfPicker, type ApprovalShelfSelection } from './components/ApprovalShelfPicker';
 import { InteractiveTorrentSearchModal } from '@/components/requests/InteractiveTorrentSearchModal';
 import { AudiobookDetailsModal } from '@/components/audiobooks/AudiobookDetailsModal';
 import { BulkImportWizard } from '@/components/admin/BulkImportWizard';
@@ -39,6 +40,7 @@ interface PendingApprovalRequest {
   type: 'audiobook' | 'ebook';
   explicit?: boolean;
   accessRequest?: boolean; // book already in the library: no Search (no release to pick)
+  needsShelf?: boolean; // no library matches the book: the admin picks one
   selectedTorrent: SelectedTorrentData | null;
   audiobook: {
     title: string;
@@ -128,6 +130,23 @@ function PendingApprovalSection({ requests }: { requests: PendingApprovalRequest
   const [detailsAsin, setDetailsAsin] = useState<string | null>(null);
   const [detailsRequestId, setDetailsRequestId] = useState<string | null>(null);
 
+  const [shelfSelections, setShelfSelections] = useState<Record<string, ApprovalShelfSelection>>({});
+  const selectShelf = (requestId: string, selection: ApprovalShelfSelection) =>
+    setShelfSelections((prev) => ({ ...prev, [requestId]: selection }));
+
+  /** The library picked on the card, for the approve call */
+  const shelfBody = (requestId: string) => {
+    const selection = shelfSelections[requestId];
+    if (!selection?.shelfLibraryId) return {};
+    return { shelfLibraryId: selection.shelfLibraryId, ...(selection.force ? { forceShelfOverride: true } : {}) };
+  };
+
+  /** A library refused as too young for the book: the card then offers to file it there anyway */
+  const noteShelfRefusal = (requestId: string, error: unknown) => {
+    if (!(error instanceof Error) || (error as FetchJSONError).code !== 'UnsafeAudienceOverride') return;
+    setShelfSelections((prev) => (prev[requestId] ? { ...prev, [requestId]: { ...prev[requestId], refusal: error.message, force: false } } : prev));
+  };
+
   const searchModalRequest = searchModalRequestId
     ? requests.find((r) => r.id === searchModalRequestId)
     : null;
@@ -142,7 +161,7 @@ function PendingApprovalSection({ requests }: { requests: PendingApprovalRequest
     try {
       const result = await fetchJSON<{ awaitingRelease?: boolean; message?: string }>(
         `/api/admin/requests/${requestId}/approve`,
-        { method: 'POST', body: JSON.stringify({ action: 'approve' }) }
+        { method: 'POST', body: JSON.stringify({ action: 'approve', ...shelfBody(requestId) }) }
       );
 
       // An unreleased book waits for its release date instead of searching now
@@ -153,6 +172,7 @@ function PendingApprovalSection({ requests }: { requests: PendingApprovalRequest
       await mutate('/api/admin/metrics');
     } catch (error) {
       console.error('[Admin] Failed to approve request:', error);
+      noteShelfRefusal(requestId, error);
       toast.error(
         `Failed to approve request: ${error instanceof Error ? error.message : 'Unknown error'}`
       );
@@ -187,7 +207,11 @@ function PendingApprovalSection({ requests }: { requests: PendingApprovalRequest
   const handleApproveWithTorrent = async (requestId: string, torrent: TorrentResult) => {
     await fetchJSON(`/api/admin/requests/${requestId}/approve`, {
       method: 'POST',
-      body: JSON.stringify({ action: 'approve', selectedTorrent: torrent }),
+      body: JSON.stringify({ action: 'approve', selectedTorrent: torrent, ...shelfBody(requestId) }),
+    }).catch((error: unknown) => {
+      noteShelfRefusal(requestId, error);
+      toast.error(`Failed to approve request: ${error instanceof Error ? error.message : 'Unknown error'}`);
+      throw error;
     });
 
     toast.success('Request approved and download started');
@@ -314,6 +338,15 @@ function PendingApprovalSection({ requests }: { requests: PendingApprovalRequest
                     ) : null}
                   </div>
                 </div>
+              )}
+
+              {request.needsShelf && (
+                <ApprovalShelfPicker
+                  title={request.audiobook.title}
+                  value={shelfSelections[request.id]}
+                  disabled={isLoading}
+                  onChange={(selection) => selectShelf(request.id, selection)}
+                />
               )}
 
               {/* Action Buttons */}

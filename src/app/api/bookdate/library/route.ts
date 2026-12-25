@@ -24,16 +24,16 @@ async function getLibraryBooks(req: AuthenticatedRequest) {
     const configService = getConfigService();
     const backendMode = await configService.getBackendMode();
 
-    let libraryId: string;
+    let libraryIds: string[];
     if (backendMode === 'audiobookshelf') {
-      const absLibraryId = await configService.get('audiobookshelf.library_id');
-      if (!absLibraryId) {
+      // Every configured library: favorites may come from any shelf
+      libraryIds = await configService.getAudiobookshelfLibraryIds();
+      if (libraryIds.length === 0) {
         return NextResponse.json(
           { error: 'No Audiobookshelf library ID configured' },
           { status: 400 }
         );
       }
-      libraryId = absLibraryId;
     } else {
       // Plex mode
       const plexConfig = await configService.getPlexConfig();
@@ -43,13 +43,13 @@ async function getLibraryBooks(req: AuthenticatedRequest) {
           { status: 400 }
         );
       }
-      libraryId = plexConfig.libraryId;
+      libraryIds = [plexConfig.libraryId];
     }
 
     // Fetch ALL books from library (no limit - client handles pagination/infinite scroll)
     // Join with AudibleCache to get cached cover images
     const books = await prisma.plexLibrary.findMany({
-      where: { plexLibraryId: libraryId },
+      where: { plexLibraryId: { in: libraryIds } },
       select: {
         id: true,
         title: true,

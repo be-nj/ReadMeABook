@@ -7,105 +7,22 @@ import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth, requireAdmin, AuthenticatedRequest } from '@/lib/middleware/auth';
 import { prisma } from '@/lib/db';
 import { RMABLogger } from '@/lib/utils/logger';
-import { AUDIBLE_REGIONS } from '@/lib/types/audible';
-import { normalizeShelfRegions } from '@/lib/utils/shelf-regions';
+import type { Shelf } from '@/lib/services/config.service';
+import { legacyShelves, parseLegacyLibraryIds, parseStoredShelves } from '@/lib/utils/shelf-config';
 import { REQUESTER_TAG_SETTING_KEY } from '@/lib/constants/requester-tags';
 import { EXPLICIT_MARK_SETTING_KEY } from '@/lib/constants/explicit-mark';
 import { INDEXER_SERVER_TYPE_KEY, parseServerType } from '@/lib/utils/indexer-server-type';
 import { loadRequesterTagWarnings } from '@/lib/services/audiobookshelf/requester-tag-users';
 import { FILE_PLACEMENT_KEY, LINK_FALLBACK_KEY, METADATA_OPF_KEY, parseFilePlacement, parseLinkFallbackNote } from '@/lib/utils/library-placement';
 
-/** Language implied by an Audible region (region → language is 1:1), or ''. */
-function languageForRegion(region: string): string {
-  return (AUDIBLE_REGIONS as Record<string, { language?: string }>)[region]?.language || '';
-}
-
 const logger = RMABLogger.create('API.Admin.Settings');
 
-/**
- * Parse the configured Audiobookshelf library ids, preferring the multi-library
- * list and falling back to the legacy single id for back-compat.
- */
-function parseAbsLibraryIds(listRaw: string | null | undefined, legacyId: string | null | undefined): string[] {
-  if (listRaw) {
-    try {
-      const parsed = JSON.parse(listRaw);
-      if (Array.isArray(parsed)) {
-        const ids = parsed.filter((x): x is string => typeof x === 'string' && x.length > 0);
-        if (ids.length > 0) return ids;
-      }
-    } catch {
-      // Malformed list value — fall back to the legacy single id.
-    }
-  }
-  return legacyId ? [legacyId] : [];
-}
-
-type LoadedShelf = {
-  libraryId: string;
-  region: string;
-  regions: string[];
-  language: string;
-  audience: 'kids' | 'teen' | 'adult';
-  mediaPath: string;
-  isPrimary: boolean;
-};
-
-/**
- * Parse configured shelves for the settings UI, preferring audiobookshelf.shelves
- * and falling back to deriving one shelf per legacy library id (inheriting media_dir).
- */
-function parseShelves(configMap: Map<string, string | null>): LoadedShelf[] {
-  const raw = configMap.get('audiobookshelf.shelves');
-  if (raw) {
-    try {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) {
-        const shelves: LoadedShelf[] = parsed
-          .filter((s) => s && typeof s.libraryId === 'string' && s.libraryId.length > 0)
-          .map((s) => {
-            const regions = normalizeShelfRegions(s.regions, s.region);
-            const region = regions[0] ?? (typeof s.region === 'string' ? s.region : '');
-            return {
-              libraryId: s.libraryId as string,
-              region,
-              regions,
-              language:
-                typeof s.language === 'string' && s.language.length > 0
-                  ? s.language
-                  : languageForRegion(region),
-              audience:
-                s.audience === 'kids' || s.audience === 'teen' || s.audience === 'adult'
-                  ? s.audience
-                  : 'adult',
-              mediaPath: typeof s.mediaPath === 'string' ? s.mediaPath : '',
-              isPrimary: s.isPrimary === true,
-            };
-          });
-        if (shelves.length > 0) {
-          if (!shelves.some((s) => s.isPrimary)) shelves[0].isPrimary = true;
-          return shelves;
-        }
-      }
-    } catch {
-      // Malformed value — fall back to legacy derivation below.
-    }
-  }
-  const ids = parseAbsLibraryIds(
-    configMap.get('audiobookshelf.library_ids'),
-    configMap.get('audiobookshelf.library_id')
-  );
-  const mediaPath = configMap.get('media_dir') || '';
-  const region = configMap.get('audible.region') || '';
-  return ids.map((libraryId, i) => ({
-    libraryId,
-    region,
-    regions: normalizeShelfRegions(undefined, region),
-    language: '',
-    audience: 'adult' as const,
-    mediaPath,
-    isPrimary: i === 0,
-  }));
+/** The shelves as getShelves() reads them, also while Plex is the backend (the form keeps them) */
+function loadedShelves(configMap: Map<string, string | null>): Shelf[] {
+  const stored = parseStoredShelves(configMap.get('audiobookshelf.shelves'));
+  if (stored.length > 0) return stored;
+  const ids = parseLegacyLibraryIds(configMap.get('audiobookshelf.library_ids'), configMap.get('audiobookshelf.library_id'));
+  return legacyShelves(ids, configMap.get('audible.region'), configMap.get('media_dir'));
 }
 
 export async function GET(request: NextRequest) {
@@ -155,8 +72,8 @@ export async function GET(request: NextRequest) {
       audiobookshelf: {
         serverUrl: configMap.get('audiobookshelf.server_url') || '',
         apiToken: maskValue('api_token', configMap.get('audiobookshelf.api_token')),
-        shelves: parseShelves(configMap),
-        libraryIds: parseAbsLibraryIds(
+        shelves: loadedShelves(configMap),
+        libraryIds: parseLegacyLibraryIds(
           configMap.get('audiobookshelf.library_ids'),
           configMap.get('audiobookshelf.library_id')
         ),

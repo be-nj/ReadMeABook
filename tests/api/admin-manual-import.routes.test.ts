@@ -44,7 +44,10 @@ vi.mock('@/lib/integrations/audible.service', () => ({
   getAudibleService: () => audibleServiceMock,
 }));
 
-vi.mock('fs/promises', () => fsMock);
+const editionMock = vi.hoisted(() => ({ findRuntimeWarning: vi.fn() }));
+vi.mock('@/lib/processors/organize-edition-check', () => editionMock);
+
+vi.mock('fs/promises', () => ({ ...fsMock, default: fsMock }));
 
 vi.mock('path', async () => {
   const actual = await vi.importActual<typeof import('path')>('path');
@@ -173,6 +176,25 @@ describe('Admin manual-import route', () => {
 
     expect(response.status).toBe(404);
     expect(payload.error).toBe('Audiobook not found for the given ASIN');
+  });
+
+  it('a running time that differs is refused once, before anything is written, and imported when accepted', async () => {
+    editionMock.findRuntimeWarning.mockResolvedValue('These files run 3 h 43 min');
+    prismaMock.audiobook.findFirst.mockResolvedValue({ id: 'ab-existing', audibleAsin: 'B00TEST001' });
+    prismaMock.audiobook.findUnique.mockResolvedValue({ id: 'ab-existing', audibleAsin: 'B00TEST001', title: 'T', author: 'A', status: 'pending' });
+    prismaMock.request.findFirst.mockResolvedValue(null);
+    prismaMock.request.create.mockResolvedValue({ id: 'req-1' });
+    const { POST } = await import('@/app/api/admin/manual-import/route');
+    const post = (body: object) => POST({ json: async () => body, nextUrl: new URL('http://localhost/api/admin/manual-import') } as any);
+
+    const refused = await post(requestBody);
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toEqual({ error: 'These files run 3 h 43 min', code: 'RuntimeMismatch' });
+    expect(prismaMock.request.create).not.toHaveBeenCalled();
+    expect(jobQueueMock.addOrganizeJob).not.toHaveBeenCalled();
+
+    expect((await post({ ...requestBody, acceptRuntime: true })).status).toBe(200);
+    expect(jobQueueMock.addOrganizeJob).toHaveBeenCalledTimes(1);
   });
 
   it('uses existing audiobook record when ASIN is in DB', async () => {

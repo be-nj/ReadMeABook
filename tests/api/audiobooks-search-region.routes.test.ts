@@ -158,8 +158,56 @@ describe('Audiobooks search route — region resolution', () => {
 
     const payload = await (await callSearch('http://app/api/audiobooks/search?author=Herbert')).json();
 
-    expect(search.mock.calls).toEqual([['', 1, { filters: { author: 'Herbert' } }], ['', 1, { filters: { author: 'Herbert' } }]]);
+    expect(search.mock.calls).toEqual(['us', 'uk'].map(() => ['', 1, { filters: { author: 'Herbert' }, quick: true }]));
     expect(payload).toMatchObject({ hiddenCount: 8, filterLanguage: 'English' });
+  });
+
+  describe('a store that does not answer', () => {
+    const found = (asin: string) => ({ query: 'q', results: [{ asin, title: asin }], totalResults: 1, page: 1, hasMore: true });
+    const nothing = { query: 'q', results: [], totalResults: 0, page: 1, hasMore: false, failed: true };
+    const searches: Array<[string | undefined, boolean]> = [];
+    const answer = (byStore: Record<string, object>) => getAudibleServiceMock.mockImplementation((region?: string) => ({
+      search: async (_q: string, _page: number, options: { quick?: boolean }) => {
+        searches.push([region, options.quick === true]);
+        return byStore[region as string];
+      },
+      getRegion: () => region,
+    }) as any);
+    beforeEach(() => {
+      searches.length = 0;
+      getShelvesMock.mockResolvedValue([{ libraryId: 'en-lib', regions: ['us', 'uk'], isPrimary: true }]);
+    });
+
+    it('the others are shown at once and the missing one is named', async () => {
+      answer({ us: found('US1'), uk: nothing });
+      const payload = await (await callSearch('http://app/api/audiobooks/search?q=test')).json();
+      expect(payload.results.map((r: any) => r.asin)).toEqual(['US1']);
+      expect(payload.failedRegions).toEqual(['uk']);
+      expect(searches).toEqual([['us', true], ['uk', true]]);
+    });
+
+    it('stays out of the later pages and stays named', async () => {
+      answer({ us: found('US51'), uk: found('UK51') });
+      const payload = await (await callSearch('http://app/api/audiobooks/search?q=test&page=2&without=uk')).json();
+      expect(payload.results.map((r: any) => r.asin)).toEqual(['US51']);
+      expect(payload.failedRegions).toEqual(['uk']);
+      expect(searches).toEqual([['us', false]]);
+    });
+
+    it('is asked again on page 1', async () => {
+      answer({ us: found('US1'), uk: found('UK1') });
+      const payload = await (await callSearch('http://app/api/audiobooks/search?q=test&page=1&without=uk')).json();
+      expect(payload.results).toHaveLength(2);
+      expect(payload).not.toHaveProperty('failedRegions');
+    });
+
+    it('when none answers, all are searched patiently and the answer is the one of a single store', async () => {
+      answer({ us: nothing, uk: nothing });
+      const payload = await (await callSearch('http://app/api/audiobooks/search?q=test')).json();
+      expect(payload).toMatchObject({ success: true, results: [], hasMore: false });
+      expect(payload).not.toHaveProperty('failedRegions');
+      expect(searches).toEqual([['us', true], ['uk', true], ['us', false], ['uk', false]]);
+    });
   });
 
   it('ignores an unknown shelf param and uses the primary shelf', async () => {

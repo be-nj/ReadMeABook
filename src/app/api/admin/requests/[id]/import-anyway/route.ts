@@ -3,7 +3,8 @@
  * Documentation: documentation/phase3/file-organization.md
  *
  * Imports the finished download of a request the edition check held (organize-edition-check.ts),
- * without checking its running time again.
+ * without checking its running time again: the decision is stored on the download
+ * (DownloadHistory.editionAccepted), so a retried import keeps it.
  */
 
 import { NextRequest, NextResponse } from 'next/server';
@@ -52,12 +53,14 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
           return NextResponse.json({ error: 'Changed', message: 'This request changed meanwhile; try again' }, { status: 409 });
         }
         try {
+          await prisma.downloadHistory.update({ where: { id: download.id }, data: { editionAccepted: true } });
           await jobQueue.addOrganizeJob(id, held.audiobookId, download.downloadPath, undefined, undefined, undefined, download.id, { acceptEdition: true });
         } catch (error) {
           await prisma.request.updateMany({
             where: { id, status: 'processing' },
             data: { status: held.status, errorMessage: held.errorMessage },
           });
+          await prisma.downloadHistory.update({ where: { id: download.id }, data: { editionAccepted: false } }).catch(() => undefined);
           throw error;
         }
         logger.info(`Importing the held download of request ${id} anyway`, { requestId: id, adminId: req.user?.id });

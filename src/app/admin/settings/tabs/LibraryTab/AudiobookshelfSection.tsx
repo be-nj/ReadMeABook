@@ -63,9 +63,8 @@ export function AudiobookshelfSection({
   };
 
   // Persist a new shelf set, keeping exactly one primary and the legacy mirrors in
-  // sync. The library list is only shown after a successful connection test, so
-  // shelf edits never require re-testing — validity tracks whether every shelf has
-  // a language and a media path (and there is at least one shelf).
+  // sync. The connection flag (onValidationChange) belongs to the URL, the token and the
+  // test; whether every shelf is complete is read from the settings (shelvesIncomplete).
   const applyShelves = (next: Shelf[]) => {
     let primarySeen = false;
     const normalized = next.map((s) => {
@@ -85,9 +84,6 @@ export function AudiobookshelfSection({
         libraryId: primary?.libraryId || '',
       },
     });
-
-    const valid = normalized.length > 0 && normalized.every((s) => !!s.language && !!s.mediaPath);
-    onValidationChange('audiobookshelf', valid);
   };
 
   const handleLibraryToggle = (libraryId: string, checked: boolean) => {
@@ -110,16 +106,25 @@ export function AudiobookshelfSection({
     applyShelves(shelves.map((s) => (s.libraryId === libraryId ? { ...s, ...patch } : s)));
   };
 
-  // Toggle one store in a shelf's set. Order follows AUDIBLE_REGIONS, so the
-  // home store is the first enabled one in that list.
+  // Toggle one store in a shelf's set. A new store goes to the end, so the home store (the first) and
+  // with it the shelf's language stay as they are; handleHomeStore changes them.
   const handleRegionToggle = (libraryId: string, region: string, enabled: boolean) => {
     applyShelves(
       shelves.map((s) => {
         if (s.libraryId !== libraryId) return s;
         const current = normalizeShelfRegions(s.regions, s.region);
-        const next = enabled ? [...current, region] : current.filter((r) => r !== region);
-        const ordered = Object.keys(AUDIBLE_REGIONS).filter((code) => next.includes(code));
-        return withRegions(s, ordered);
+        const others = current.filter((r) => r !== region);
+        return withRegions(s, enabled ? [...others, region] : others);
+      }),
+    );
+  };
+
+  const handleHomeStore = (libraryId: string, region: string) => {
+    applyShelves(
+      shelves.map((s) => {
+        if (s.libraryId !== libraryId) return s;
+        const others = normalizeShelfRegions(s.regions, s.region).filter((r) => r !== region);
+        return withRegions(s, [region, ...others]);
       }),
     );
   };
@@ -127,6 +132,15 @@ export function AudiobookshelfSection({
   const handleSetPrimary = (libraryId: string) => {
     applyShelves(shelves.map((s) => ({ ...s, isPrimary: s.libraryId === libraryId })));
   };
+
+  // A shelf whose library is missing from the loaded list (deleted, or another server) stays visible,
+  // so it can be unticked
+  const listedLibraries = [
+    ...libraries,
+    ...shelves
+      .filter((s) => !libraries.some((lib) => lib.id === s.libraryId))
+      .map((s) => ({ id: s.libraryId, name: `Unknown library (${s.libraryId})` })),
+  ];
 
   // A saved ebook library missing from the loaded list (deleted, or another server) stays visible
   const ebookLibraryUnknown =
@@ -199,7 +213,7 @@ export function AudiobookshelfSection({
         </label>
         {libraries.length > 0 ? (
           <div className="space-y-3">
-            {libraries.map((lib) => {
+            {listedLibraries.map((lib) => {
               const shelf = shelves.find((s) => s.libraryId === lib.id);
               return (
                 <div
@@ -219,7 +233,7 @@ export function AudiobookshelfSection({
                   {shelf && (
                     <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-3 pl-6">
                       <div className="sm:col-span-2">
-                        <span className={subLabelClass}>Audible stores (first enabled = home store, sets the language)</span>
+                        <span className={subLabelClass}>Audible stores</span>
                         <div className="flex flex-wrap gap-x-4 gap-y-1">
                           {Object.values(AUDIBLE_REGIONS).map((r) => {
                             const regions = normalizeShelfRegions(shelf.regions, shelf.region);
@@ -250,6 +264,25 @@ export function AudiobookshelfSection({
                             : ''}
                         </p>
                       </div>
+                      {normalizeShelfRegions(shelf.regions, shelf.region).length > 1 && (
+                        <div>
+                          <label htmlFor={`home-store-${lib.id}`} className={subLabelClass}>
+                            Home store (searched first, sets the language)
+                          </label>
+                          <select
+                            id={`home-store-${lib.id}`}
+                            value={normalizeShelfRegions(shelf.regions, shelf.region)[0]}
+                            onChange={(e) => handleHomeStore(lib.id, e.target.value)}
+                            className={fieldClass}
+                          >
+                            {normalizeShelfRegions(shelf.regions, shelf.region).map((code) => (
+                              <option key={code} value={code}>
+                                {AUDIBLE_REGIONS[code].name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
                       <div>
                         <label className={subLabelClass}>Audience</label>
                         <select
@@ -283,7 +316,7 @@ export function AudiobookshelfSection({
                             checked={!!shelf.isPrimary}
                             onChange={() => handleSetPrimary(lib.id)}
                           />
-                          <span>Primary (routing fallback &amp; search default until a shelf is picked)</span>
+                          <span>Primary (search default until a shelf is picked)</span>
                         </label>
                       </div>
                     </div>

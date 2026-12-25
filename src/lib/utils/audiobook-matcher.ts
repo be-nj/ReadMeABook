@@ -9,6 +9,7 @@
 import { prisma } from '@/lib/db';
 import { LibraryItem } from '@/lib/services/library';
 import { getSiblingAsins } from '@/lib/services/works.service';
+import { ownedRows } from '@/lib/services/owned-libraries';
 import type { OwningLibraryItem } from '@/lib/services/reported-issue.service';
 import { type CardEditions, markOwnedViaEditions } from './collapsed-card-editions';
 import { RMABLogger } from './logger';
@@ -41,10 +42,12 @@ export interface AudiobookMatchResult {
  * 3. **No match** - Return null (no fuzzy fallback)
  *
  * @param audiobook - Audible audiobook to match
+ * @param owned - The ownership condition (ownedRows), when the caller matches many books
  * @returns Matched Plex library item or null
  */
 export async function findPlexMatch(
-  audiobook: AudiobookMatchInput
+  audiobook: AudiobookMatchInput,
+  owned?: Awaited<ReturnType<typeof ownedRows>>
 ): Promise<AudiobookMatchResult | null> {
   // Early return if no ASIN provided (prevents empty string matching all records)
   if (!audiobook.asin || audiobook.asin.trim() === '') {
@@ -69,6 +72,7 @@ export async function findPlexMatch(
   // Check both dedicated asin field and plexGuid for backward compatibility
   const plexBooks = await prisma.plexLibrary.findMany({
     where: {
+      ...(owned ?? await ownedRows()),
       OR: [
         { asin: audiobook.asin },
         { plexGuid: { contains: audiobook.asin } },
@@ -147,8 +151,11 @@ export async function findPlexMatch(
  * Enrich an Audible audiobook with Plex library match information.
  * Used by API routes to add availability status to responses.
  */
-export async function enrichAudiobookWithMatch(audiobook: AudiobookMatchInput & Record<string, any>) {
-  const match = await findPlexMatch(audiobook);
+export async function enrichAudiobookWithMatch(
+  audiobook: AudiobookMatchInput & Record<string, any>,
+  owned?: Awaited<ReturnType<typeof ownedRows>>
+) {
+  const match = await findPlexMatch(audiobook, owned);
 
   return {
     ...audiobook,
@@ -174,10 +181,11 @@ export async function enrichAudiobooksWithMatches(
 ) {
   // Batch parallel DB queries to avoid connection pool exhaustion
   const BATCH_SIZE = 5;
+  const owned = await ownedRows();
   const results: Awaited<ReturnType<typeof enrichAudiobookWithMatch>>[] = [];
   for (let i = 0; i < audiobooks.length; i += BATCH_SIZE) {
     const batch = audiobooks.slice(i, i + BATCH_SIZE);
-    const batchResults = await Promise.allSettled(batch.map((book) => enrichAudiobookWithMatch(book)));
+    const batchResults = await Promise.allSettled(batch.map((book) => enrichAudiobookWithMatch(book, owned)));
     for (const result of batchResults) {
       if (result.status === 'fulfilled') {
         results.push(result.value);
@@ -210,7 +218,7 @@ export async function enrichAudiobooksWithMatches(
 
         if (allSiblingAsins.size > 0) {
           const siblingLibraryMatches = await prisma.plexLibrary.findMany({
-            where: { asin: { in: [...allSiblingAsins] } },
+            where: { asin: { in: [...allSiblingAsins] }, ...owned },
             select: { asin: true, plexGuid: true },
           });
           const libraryAsinSet = new Set(
@@ -351,10 +359,11 @@ export async function enrichAudiobooksWithMatches(
  * Used by paginated API routes to exclude available items at the DB level.
  */
 export async function getAvailableAsins(): Promise<Set<string>> {
+  const owned = await ownedRows();
   const [libraryItems, completedRequests] = await Promise.all([
     // ASINs present in the library (Plex or Audiobookshelf)
     prisma.plexLibrary.findMany({
-      where: { asin: { not: null } },
+      where: { asin: { not: null }, ...owned },
       select: { asin: true },
       distinct: ['asin'],
     }),

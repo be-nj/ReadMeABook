@@ -6,7 +6,9 @@
 import { prisma } from '@/lib/db';
 import { getEncryptionService } from '@/lib/services/encryption.service';
 import { getConfigService } from '@/lib/services/config.service';
-import { AudibleService } from '@/lib/integrations/audible.service';
+import { AudibleService, getAudibleService, type AudibleAudiobook } from '@/lib/integrations/audible.service';
+import type { AudibleRegion } from '@/lib/types/audible';
+import { getBookDateLibraryIds } from '@/lib/bookdate/library-selection';
 import { pickSearchMatch } from '@/lib/integrations/audible-language-filter';
 import { getPlexService } from '@/lib/integrations/plex.service';
 import { findPlexMatch } from '@/lib/utils/audiobook-matcher';
@@ -239,37 +241,29 @@ async function enrichWithUserRatings(
   }
 }
 
+type LibraryScope = 'full' | 'listened' | 'rated' | 'favorites';
+
 /**
- * Get user's Plex library books based on scope
+ * Get user's library books based on scope
  * @param userId - User ID
  * @param scope - 'full' | 'listened' | 'rated' | 'favorites'
+ * @param selectedLibraryId - Only this library while it is configured; otherwise all configured libraries
  * @returns Array of library books (max 40)
  */
-/**
- * Resolve which library ids BookDate should draw from for this user.
- * For Audiobookshelf (multi-library): a valid `selectedLibraryId` narrows to that
- * one shelf; otherwise the union of all configured libraries. For Plex: the
- * single configured audiobook library.
- */
-async function resolveBookDateLibraryIds(
-  backendMode: string,
-  selectedLibraryId?: string | null
-): Promise<string[]> {
-  const configService = getConfigService();
-  if (backendMode === 'audiobookshelf') {
-    const all = await configService.getAudiobookshelfLibraryIds();
-    if (selectedLibraryId && all.includes(selectedLibraryId)) return [selectedLibraryId];
-    return all;
-  }
-  const plexConfig = await configService.getPlexConfig();
-  return plexConfig.libraryId ? [plexConfig.libraryId] : [];
-}
-
 export async function getUserLibraryBooks(
   userId: string,
-  scope: 'full' | 'listened' | 'rated' | 'favorites',
+  scope: LibraryScope,
   selectedLibraryId?: string | null
 ): Promise<LibraryBook[]> {
+  return (await loadLibraryBooks(userId, scope, selectedLibraryId)).books;
+}
+
+/** The books with the scope they were really read with (a scope without books falls back to the full library) */
+async function loadLibraryBooks(
+  userId: string,
+  scope: LibraryScope,
+  selectedLibraryId?: string | null
+): Promise<{ books: LibraryBook[]; scope: LibraryScope }> {
   try {
     const configService = getConfigService();
     const backendMode = await configService.getBackendMode();
@@ -281,10 +275,12 @@ export async function getUserLibraryBooks(
     }
 
     // Which libraries to draw from (single selected shelf or the union of all).
-    const libraryIds = await resolveBookDateLibraryIds(backendMode, selectedLibraryId);
+    const allLibraryIds = await getBookDateLibraryIds();
+    const selected = selectedLibraryId && allLibraryIds.includes(selectedLibraryId) ? selectedLibraryId : null;
+    const libraryIds = selected ? [selected] : allLibraryIds;
     if (libraryIds.length === 0) {
       logger.warn('No library configured for BookDate');
-      return [];
+      return { books: [], scope };
     }
     const libraryFilter = { in: libraryIds };
 
@@ -322,18 +318,23 @@ export async function getUserLibraryBooks(
 
         logger.info(`Fetched ${cachedBooks.length} favorite books for user ${userId}`);
 
-        // For Plex: Enrich with user's personal ratings
-        // For Audiobookshelf: Skip enrichment (no rating support)
-        if (backendMode === 'plex') {
-          return await enrichWithUserRatings(userId, cachedBooks);
+        if (cachedBooks.length === 0) {
+          logger.warn('None of the favorites are in the selected library, falling back to full library');
+          scope = 'full';
+        } else if (backendMode === 'plex') {
+          // For Plex: Enrich with user's personal ratings
+          return { books: await enrichWithUserRatings(userId, cachedBooks), scope };
         } else {
-          // Audiobookshelf: Map to LibraryBook without ratings
-          return cachedBooks.map(book => ({
-            title: book.title,
-            author: book.author,
-            narrator: book.narrator || undefined,
-            rating: undefined,
-          }));
+          // Audiobookshelf: Map to LibraryBook without ratings (no rating support)
+          return {
+            books: cachedBooks.map(book => ({
+              title: book.title,
+              author: book.author,
+              narrator: book.narrator || undefined,
+              rating: undefined,
+            })),
+            scope,
+          };
         }
       }
     }
@@ -385,23 +386,24 @@ export async function getUserLibraryBooks(
       // Filter to rated books if scope is 'rated'
       if (scope === 'rated') {
         const ratedBooks = enrichedBooks.filter(book => book.rating != null);
-        return isLocalAdmin ? ratedBooks : ratedBooks.slice(0, 40);
+        return { books: isLocalAdmin ? ratedBooks : ratedBooks.slice(0, 40), scope };
       }
 
-      return enrichedBooks;
+      return { books: enrichedBooks, scope };
     } else {
       // Audiobookshelf: Map to LibraryBook without ratings
-      return cachedBooks.map(book => ({
+      const books = cachedBooks.map(book => ({
         title: book.title,
         author: book.author,
         narrator: book.narrator || undefined,
         rating: undefined, // ABS doesn't support ratings
       }));
+      return { books, scope };
     }
 
   } catch (error) {
     logger.error('Error fetching library books', { error: error instanceof Error ? error.message : String(error) });
-    return [];
+    return { books: [], scope };
   }
 }
 
@@ -490,9 +492,9 @@ export async function buildAIPrompt(
   userId: string,
   config: { libraryScope: string; customPrompt?: string | null; libraryId?: string | null }
 ): Promise<string> {
-  const libraryBooks = await getUserLibraryBooks(
+  const { books: libraryBooks, scope } = await loadLibraryBooks(
     userId,
-    config.libraryScope as 'full' | 'listened' | 'rated' | 'favorites',
+    config.libraryScope as LibraryScope,
     config.libraryId ?? null
   );
 
@@ -518,8 +520,8 @@ export async function buildAIPrompt(
     '8. Pay special attention to "marked_as_liked" books - these are books the user has already read/listened to elsewhere and enjoyed. Find similar books to these.\n' +
     '9. Each recommendation should be a NEW book not mentioned anywhere in the user context';
 
-  // Add special instruction for favorites scope
-  if (config.libraryScope === 'favorites') {
+  // Add special instruction when favorites were really used
+  if (scope === 'favorites' && libraryBooks.length > 0) {
     instructions += '\n\n' +
       'IMPORTANT: The user has specifically handpicked these ' + libraryBooks.length + ' books as their personal favorites. ' +
       'These represent their preferred genres, authors, themes, and styles. Use these as PRIMARY INSPIRATION for your recommendations. ' +
@@ -858,11 +860,13 @@ export async function callAI(
  * Match AI recommendation to Audnexus
  * @param title - Book title
  * @param author - Book author
+ * @param regions - The selected shelf's Audible stores, home store first; without them the global store
  * @returns Matched metadata or null
  */
 export async function matchToAudnexus(
   title: string,
-  author: string
+  author: string,
+  regions?: AudibleRegion[]
 ): Promise<{
   asin: string;
   title: string;
@@ -915,20 +919,20 @@ export async function matchToAudnexus(
 
     // Step 2: Search Audible.com for the book
     logger.info(`Not in cache, searching Audible for "${title}" by ${author}...`);
-    const audibleService = new AudibleService();
     const searchQuery = `${title} ${author}`;
-    const searchResults = await audibleService.search(searchQuery, 1);
-
-    if (!searchResults.results || searchResults.results.length === 0) {
-      logger.warn(`No Audible search results for "${title}" by ${author}`);
-      return null;
+    let audibleService = new AudibleService();
+    let firstResult: AudibleAudiobook | undefined;
+    for (const region of regions?.length ? regions : [undefined]) {
+      if (region) audibleService = getAudibleService(region);
+      const searchResults = await audibleService.search(searchQuery, 1);
+      if (!searchResults.results || searchResults.results.length === 0) continue;
+      // The first result (best match); with the language filter on and the first result in
+      // another language, the first later one in the region's language whose title matches
+      firstResult = pickSearchMatch(searchResults, title);
+      if (firstResult) break;
     }
-
-    // The first result (best match); with the language filter on and the first result in
-    // another language, the first later one in the region's language whose title matches
-    const firstResult = pickSearchMatch(searchResults, title);
     if (!firstResult) {
-      logger.warn(`No Audible result in the region's language matches "${title}" by ${author}`);
+      logger.warn(`No matching Audible search result for "${title}" by ${author}`);
       return null;
     }
     logger.info(`Found on Audible: "${firstResult.title}" (ASIN: ${firstResult.asin})`);

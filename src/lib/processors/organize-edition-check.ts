@@ -6,7 +6,8 @@
  * them apart. Before a client download is imported, its running time is compared with the one Audible
  * lists for the requested ASIN. A clear difference holds the request (`failed`, nothing imported) until
  * an admin imports it anyway or picks another release. Anything that cannot be measured is imported as
- * before. Manual and bulk imports are not checked: there a person chose the files.
+ * before. Manual and bulk imports are never held, because a person chose the files; Manual Import warns
+ * once before it starts (findRuntimeWarning).
  */
 
 import * as fs from 'fs/promises';
@@ -14,12 +15,11 @@ import * as path from 'path';
 import { prisma } from '../db';
 import { AUDIO_EXTENSIONS } from '../constants/audio-formats';
 import { EDITION_HELD_PREFIX } from '../constants/edition-check';
-import { getJobQueueService } from '../services/job-queue.service';
 import { probeStreamDurationMs } from '../utils/audio-duration';
 import { probeAudioFile } from '../utils/chapter-merger';
 import { walkFiles } from '../utils/import-inventory';
 import type { RMABLogger } from '../utils/logger';
-import { updateRequestUnlessStopped } from '../utils/request-stop-guard';
+import { stopImport } from './organize-stop';
 import type { AudibleDetailsLoader } from './organize-tag-details';
 
 /** Allowed difference: this share of Audible's running time, but at least MIN_TOLERANCE_MINUTES */
@@ -100,13 +100,21 @@ async function listedRuntime(loadDetails: AudibleDetailsLoader): Promise<number 
   }
 }
 
-/** The message for a download that is probably another recording; null when it fits or cannot be checked. Never throws. */
-export async function findEditionMismatch(
-  downloadPath: string,
+/** An admin already chose "Import Anyway" for this download; its later import attempts are not held again */
+export async function isEditionAccepted(downloadHistoryId: string | undefined): Promise<boolean> {
+  if (!downloadHistoryId) return false;
+  const download = await prisma.downloadHistory.findUnique({ where: { id: downloadHistoryId }, select: { editionAccepted: true } });
+  return download?.editionAccepted === true;
+}
+
+/** How the files' running time differs from Audible's; null when it fits or cannot be checked. Never throws. */
+async function compareRuntime(
+  folder: string,
+  listFiles: () => Promise<string[]>,
   asin: string | null | undefined,
   loadDetails: AudibleDetailsLoader,
   logger: RMABLogger
-): Promise<string | null> {
+): Promise<{ actual: string; listed: string; otherAsin: string | null } | null> {
   if (!asin) return null;
   try {
     const listed = await listedRuntime(loadDetails);
@@ -114,7 +122,7 @@ export async function findEditionMismatch(
       logger.info('Edition check skipped: Audible lists no running time for this book');
       return null;
     }
-    const files = await audioFilesOf(downloadPath);
+    const files = await listFiles();
     // A download holding the book in two formats fits when one of them does
     const fits = (m: { total: number; perFormat: number[] }) => [m.total, ...m.perFormat].some((value) => isWithinTolerance(value, listed));
     let measured = files.length > 0 ? await measure(files, false) : null;
@@ -129,13 +137,46 @@ export async function findEditionMismatch(
       logger.info(`Edition check passed: ${describeMinutes(measured.total)}, Audible lists ${describeMinutes(listed)}`);
       return null;
     }
-    const other = otherAsinInNames([path.basename(downloadPath), ...files.map((file) => path.basename(file))], asin);
-    return `${EDITION_HELD_PREFIX} the download runs ${describeMinutes(measured.total)}, Audible lists ${describeMinutes(listed)} for ${asin}, so it is probably another recording`
-      + `${other ? ` (its name says ${other})` : ''}. Nothing was imported. Pick another release with Interactive Search, or use Import Anyway.`;
+    const otherAsin = otherAsinInNames([path.basename(folder), ...files.map((file) => path.basename(file))], asin);
+    return { actual: describeMinutes(measured.total), listed: describeMinutes(listed), otherAsin };
   } catch (error) {
     logger.warn(`Edition check skipped: ${error instanceof Error ? error.message : String(error)}`);
     return null;
   }
+}
+
+/** The message for a download that is probably another recording; null when it fits or cannot be checked. Never throws. */
+export async function findEditionMismatch(
+  downloadPath: string,
+  asin: string | null | undefined,
+  loadDetails: AudibleDetailsLoader,
+  logger: RMABLogger
+): Promise<string | null> {
+  const difference = await compareRuntime(downloadPath, () => audioFilesOf(downloadPath), asin, loadDetails, logger);
+  if (!difference) return null;
+  const { actual, listed, otherAsin } = difference;
+  return `${EDITION_HELD_PREFIX} the download runs ${actual}, Audible lists ${listed} for ${asin}, so it is probably another recording`
+    + `${otherAsin ? ` (its name says ${otherAsin})` : ''}. Nothing was imported. Pick another release with Interactive Search, or use Import Anyway.`;
+}
+
+/**
+ * The warning before a manual import whose files run clearly shorter or longer than Audible lists: another
+ * recording, or files missing or still being copied. `fileNames` are relative to the folder; none means
+ * the whole folder. Null when it fits or cannot be checked. Never throws.
+ */
+export async function findRuntimeWarning(
+  folderPath: string,
+  fileNames: string[],
+  asin: string | null | undefined,
+  loadDetails: AudibleDetailsLoader,
+  logger: RMABLogger
+): Promise<string | null> {
+  const listFiles = async () => (fileNames.length > 0 ? fileNames.map((name) => path.join(folderPath, name)) : audioFilesOf(folderPath));
+  const difference = await compareRuntime(folderPath, listFiles, asin, loadDetails, logger);
+  if (!difference) return null;
+  const { actual, listed, otherAsin } = difference;
+  return `These files run ${actual}, Audible lists ${listed} for this book. They may be another recording`
+    + `${otherAsin ? ` (the name says ${otherAsin})` : ''}, or files are missing or still being copied.`;
 }
 
 /**
@@ -145,24 +186,15 @@ export async function findEditionMismatch(
  */
 export async function holdForEdition(
   requestId: string,
+  downloadHistoryId: string | undefined,
   message: string,
   logger: RMABLogger
 ): Promise<{ success: false; message: string; requestId: string }> {
   logger.warn(message);
-  if (!(await updateRequestUnlessStopped(requestId, { status: 'failed', errorMessage: message }))) {
-    logger.info('Request was cancelled or deleted during the import; left as it is');
-    return { success: false, message, requestId };
+  if (downloadHistoryId) {
+    await prisma.downloadHistory.update({ where: { id: downloadHistoryId }, data: { editionHeld: true } }).catch((error: unknown) => {
+      logger.warn(`Held release not noted for later searches: ${error instanceof Error ? error.message : String(error)}`);
+    });
   }
-  const request = await prisma.request.findUnique({
-    where: { id: requestId },
-    include: { audiobook: true, user: { select: { plexUsername: true } } },
-  });
-  if (request?.audiobook) {
-    await getJobQueueService()
-      .addNotificationJob('request_error', request.id, request.audiobook.title, request.audiobook.author, request.user?.plexUsername || 'Unknown User', message)
-      .catch((error: unknown) => {
-        logger.error('Failed to queue notification', { error: error instanceof Error ? error.message : String(error) });
-      });
-  }
-  return { success: false, message, requestId };
+  return stopImport(requestId, message, true, logger);
 }

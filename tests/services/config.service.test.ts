@@ -261,10 +261,11 @@ describe('ConfigurationService — Audiobookshelf library IDs (multi-library)', 
   });
 
   const mockConfig = (values: Record<string, string>) => {
+    const all: Record<string, string> = { 'system.backend_mode': 'audiobookshelf', ...values };
     prismaMock.configuration.findUnique.mockImplementation((args: { where: { key: string } }) => {
       const key = args.where.key;
       return Promise.resolve(
-        key in values ? { key, value: values[key], encrypted: false } : null
+        key in all ? { key, value: all[key], encrypted: false } : null
       );
     });
   };
@@ -307,10 +308,11 @@ describe('ConfigurationService — getShelves (multi-library write-side model)',
   });
 
   const mockConfig = (values: Record<string, string>) => {
+    const all: Record<string, string> = { 'system.backend_mode': 'audiobookshelf', ...values };
     prismaMock.configuration.findUnique.mockImplementation((args: { where: { key: string } }) => {
       const key = args.where.key;
       return Promise.resolve(
-        key in values ? { key, value: values[key], encrypted: false } : null
+        key in all ? { key, value: all[key], encrypted: false } : null
       );
     });
   };
@@ -338,8 +340,8 @@ describe('ConfigurationService — getShelves (multi-library write-side model)',
     const { ConfigurationService } = await import('@/lib/services/config.service');
     const shelves = await new ConfigurationService().getShelves();
     expect(shelves).toEqual([
-      { libraryId: 'en-id', language: '', audience: 'adult', region: 'uk', regions: ['uk'], mediaPath: '/data/media/audio/audiobooks', isPrimary: true },
-      { libraryId: 'de-id', language: '', audience: 'adult', region: 'uk', regions: ['uk'], mediaPath: '/data/media/audio/audiobooks', isPrimary: false },
+      { libraryId: 'en-id', language: 'en', audience: 'adult', region: 'uk', regions: ['uk'], mediaPath: '/data/media/audio/audiobooks', isPrimary: true },
+      { libraryId: 'de-id', language: 'en', audience: 'adult', region: 'uk', regions: ['uk'], mediaPath: '/data/media/audio/audiobooks', isPrimary: false },
     ]);
   });
 
@@ -362,6 +364,12 @@ describe('ConfigurationService — getShelves (multi-library write-side model)',
 
   it('returns [] when nothing is configured', async () => {
     mockConfig({});
+    const { ConfigurationService } = await import('@/lib/services/config.service');
+    expect(await new ConfigurationService().getShelves()).toEqual([]);
+  });
+
+  it('there are no shelves on Plex, whatever is still stored', async () => {
+    mockConfig({ 'system.backend_mode': 'plex', 'audiobookshelf.library_id': 'lib' });
     const { ConfigurationService } = await import('@/lib/services/config.service');
     expect(await new ConfigurationService().getShelves()).toEqual([]);
   });

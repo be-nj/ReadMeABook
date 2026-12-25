@@ -12,6 +12,8 @@ import type { ScannedBook } from '@/components/admin/bulk-import/types';
 
 const fetchWithAuthMock = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/utils/api', () => ({ fetchWithAuth: fetchWithAuthMock }));
+const shelves = vi.hoisted(() => ({ list: [] as object[] }));
+vi.mock('@/lib/hooks/useAudiobooks', () => ({ useShelves: () => ({ shelves: shelves.list }) }));
 
 const { ChangeMatchDialog } = await import('@/components/admin/bulk-import/ChangeMatchDialog');
 
@@ -29,7 +31,7 @@ function book(over: Partial<ScannedBook> = {}): ScannedBook {
 
 function open(over: Partial<ScannedBook> = {}) {
   const onClose = vi.fn();
-  render(<ChangeMatchDialog book={book(over)} onChoose={vi.fn()} onClose={onClose} restoreFocus={() => {}} />);
+  render(<ChangeMatchDialog book={book(over)} onChoose={vi.fn()} onClose={onClose} shelf="" onShelfChange={() => {}} restoreFocus={() => {}} />);
   return { onClose, field: screen.getByRole('searchbox') as HTMLInputElement, overlay: screen.getByRole('dialog').parentElement! };
 }
 

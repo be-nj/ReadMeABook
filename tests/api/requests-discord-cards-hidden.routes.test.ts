@@ -26,7 +26,7 @@ vi.mock('@/lib/middleware/auth', () => ({
   requireAdmin: (_req: unknown, handler: () => unknown) => handler(),
 }));
 vi.mock('@/lib/services/job-queue.service', () => ({ getJobQueueService: () => jobQueueMock }));
-vi.mock('@/lib/services/config.service', () => ({ getConfigService: () => ({}) }));
+vi.mock('@/lib/services/config.service', () => ({ getConfigService: () => ({ getShelves: async () => [] }) }));
 vi.mock('@/lib/integrations/prowlarr-connection', () => ({
   getProwlarrConnection: async () => ({
     baseUrl: 'http://prowlarr:9696',

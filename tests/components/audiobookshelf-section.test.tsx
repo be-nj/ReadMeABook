@@ -107,7 +107,7 @@ describe('AudiobookshelfSection — shelves', () => {
     });
   });
 
-  it('adding a store of another language keeps the home store (AUDIBLE_REGIONS order)', () => {
+  it('adding a store listed after the home store keeps it', () => {
     const { lastShelves } = renderSection([
       { libraryId: 'de-lib', region: 'us', regions: ['us'], language: 'en', audience: 'adult', mediaPath: '/m', isPrimary: true },
     ]);
@@ -117,6 +117,32 @@ describe('AudiobookshelfSection — shelves', () => {
     expect(shelf.regions).toEqual(['us', 'de']);
     expect(shelf.region).toBe('us');
     expect(shelf.language).toBe('en');
+  });
+
+  it.each([
+    ['de', 'United States store', ['de', 'us'], 'de'],
+    ['uk', 'United States store', ['uk', 'us'], 'en'],
+  ])('ticking a store listed before the home store %s does not replace it', (home, store, regions, language) => {
+    const { lastShelves } = renderSection([
+      { libraryId: 'de-lib', region: home, regions: [home], language, audience: 'adult', mediaPath: '/m', isPrimary: true },
+    ]);
+    fireEvent.click(within(rowFor('Hörbücher')).getByLabelText(store));
+    expect(lastShelves()[0]).toMatchObject({ regions, region: home, language });
+  });
+
+  it('the home store can be chosen among the ticked ones and sets the language', () => {
+    const { lastShelves } = renderSection([
+      { libraryId: 'de-lib', region: 'us', regions: ['us', 'uk', 'de'], language: 'en', audience: 'adult', mediaPath: '/m', isPrimary: true },
+    ]);
+    const select = within(rowFor('Hörbücher')).getByLabelText(/^Home store/) as HTMLSelectElement;
+    expect([...select.options].map((o) => o.value)).toEqual(['us', 'uk', 'de']);
+    fireEvent.change(select, { target: { value: 'de' } });
+    expect(lastShelves()[0]).toMatchObject({ regions: ['de', 'us', 'uk'], region: 'de', language: 'de' });
+  });
+
+  it('a shelf with one store has no home store to choose', () => {
+    renderSection([{ libraryId: 'de-lib', region: 'de', regions: ['de'], language: 'de', audience: 'adult', mediaPath: '/m', isPrimary: true }]);
+    expect(screen.queryByLabelText(/^Home store/)).not.toBeInTheDocument();
   });
 
   it('removing the home store promotes the next one and derives the routing language', () => {
@@ -172,19 +198,21 @@ describe('AudiobookshelfSection — shelves', () => {
     expect(shelves.find((s) => s.libraryId === 'de-lib')!.isPrimary).toBe(false);
   });
 
-  it('marks the section valid only when every shelf has language and mediaPath', () => {
-    // A shelf missing its media path is invalid.
+  it('editing a shelf does not touch the connection test result', () => {
     const { onValidationChange } = renderSection([
       { libraryId: 'de-lib', region: 'de', language: 'de', audience: 'adult', mediaPath: '', isPrimary: true },
     ]);
+    fireEvent.change(within(rowFor('Hörbücher')).getByDisplayValue('Adult'), { target: { value: 'kids' } });
+    expect(onValidationChange).not.toHaveBeenCalled();
+  });
 
-    // Trigger an applyShelves call (toggle audience) so validity is recomputed.
-    const deRow = rowFor('Hörbücher');
-    const audienceSelect = within(deRow).getByDisplayValue('Adult') as HTMLSelectElement;
-    fireEvent.change(audienceSelect, { target: { value: 'kids' } });
-
-    const lastValid = onValidationChange.mock.calls.at(-1);
-    expect(lastValid?.[0]).toBe('audiobookshelf');
-    expect(lastValid?.[1]).toBe(false);
+  it('shows a shelf whose library is not in the loaded list, so it can be unticked', () => {
+    const { lastShelves } = renderSection([
+      { libraryId: 'de-lib', region: 'de', language: 'de', audience: 'adult', mediaPath: '/m/de', isPrimary: true },
+      { libraryId: 'gone-lib', region: 'de', language: 'de', audience: 'adult', mediaPath: '/m/gone', isPrimary: false },
+    ]);
+    const row = rowFor('Unknown library (gone-lib)');
+    fireEvent.click(within(row).getAllByRole('checkbox')[0]);
+    expect(lastShelves().map((s) => s.libraryId)).toEqual(['de-lib']);
   });
 });

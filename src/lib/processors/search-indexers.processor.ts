@@ -10,13 +10,13 @@ import { getRankingAlgorithm, AUTO_SEARCH_MIN_MB_PER_MINUTE } from '../utils/ran
 import { drmReleaseMarker } from '../utils/drm-release';
 import { groupIndexersByCategories, getGroupDescription } from '../utils/indexer-grouping';
 import { RMABLogger } from '../utils/logger';
-import { getLanguageForRegion } from '../constants/language-config';
+import { getBookSearchContext } from '../services/book-search-context';
 import { filterBlockedResults } from '../utils/filter-blocked-results';
+import { filterHeldReleases } from '../utils/filter-held-releases';
 import { addGroupSearch, logSearchSummary, newSearchStats, noResultsMessage, recordFailure, type SearchStats } from '../utils/indexer-search-failures';
 import { markRequestFailedUnlessStopped, updateRequestUnlessStopped } from '../utils/request-stop-guard';
 import { isLastAttempt, notifyChainEndedFailed, notifyRequestError, type BullAttempt } from './client-failure';
 import { SEARCH_JOB_REFUSED_STATUSES } from '../constants/request-statuses';
-import type { AudibleRegion } from '../types/audible';
 
 const MAX_RANKED_RESULTS = 100;
 /** Every status write of this job (claim and later) refuses a download, a pick, approval-waiting or denied (#591) */
@@ -86,7 +86,7 @@ export async function processSearchIndexers(payload: SearchIndexersPayload, atte
     // Check for custom search terms override; the catalog series position feeds the volume check (#330)
     const requestRecord = await prisma.request.findUnique({
       where: { id: requestId },
-      select: { customSearchTerms: true, audiobook: { select: { series: true, seriesPart: true } } },
+      select: { customSearchTerms: true, audiobook: { select: { series: true, seriesPart: true, shelfLibraryId: true } } },
     });
     const series = requestRecord?.audiobook?.series ?? undefined;
     const seriesPart = requestRecord?.audiobook?.seriesPart ?? undefined;
@@ -169,7 +169,11 @@ export async function processSearchIndexers(payload: SearchIndexersPayload, atte
     logSearchSummary(logger, searchStats);
 
     const preBlocklistCount = allResults.length;
-    const { kept: searchResults, blockedCount } = await filterBlockedResults(requestId, allResults);
+    const { kept: unblockedResults, blockedCount } = await filterBlockedResults(requestId, allResults);
+    const { kept: searchResults, heldCount } = await filterHeldReleases(audiobook.id, unblockedResults);
+    if (heldCount > 0) {
+      logger.info(`Skipping ${heldCount} release(s) held before import as another recording`);
+    }
     if (blockedCount > 0) {
       logger.debug(`Filtered out ${blockedCount} blocklisted release(s) before ranking`);
     }
@@ -179,10 +183,10 @@ export async function processSearchIndexers(payload: SearchIndexersPayload, atte
       // No usable results — either Prowlarr returned nothing, or the blocklist
       // removed everything it returned. Surface a blocklist-specific message in
       // the latter case so admins know to unblock (or accept it as terminal).
-      const allBlocked = blockedCount > 0 && preBlocklistCount > 0;
+      const allBlocked = blockedCount > 0 && heldCount === 0;
       const errorMessage = allBlocked
         ? `No usable releases — ${preBlocklistCount} candidates tried, all blocked`
-        : noResultsMessage('No torrents/nzbs found', searchStats);
+        : noResultsMessage(heldCount > 0 ? 'No other release found (the one held before import was skipped)' : 'No torrents/nzbs found', searchStats);
 
       const ended = await failChainIfNothingLeft(payload, allBlocked ? errorMessage : 'No torrents/nzbs found', searchStats, logger);
       if (ended) return ended;
@@ -202,19 +206,14 @@ export async function processSearchIndexers(payload: SearchIndexersPayload, atte
       };
     }
 
-    // Fetch runtime from Audnexus if ASIN available (for size-based scoring/filtering)
-    let durationMinutes: number | undefined;
-    if (audiobook.asin) {
-      const { getAudibleService } = await import('../integrations/audible.service');
-      const audibleService = getAudibleService();
-      const runtime = await audibleService.getRuntime(audiobook.asin);
-      if (runtime) {
-        durationMinutes = runtime;
-        logger.info(`Fetched runtime: ${runtime} minutes for ASIN ${audiobook.asin}`);
-      } else {
-        logger.debug(`No runtime found for ASIN ${audiobook.asin}`);
-      }
-    }
+    // Runtime (size-based scoring/filtering) and language from the book's own store
+    const { durationMinutes, langConfig } = await getBookSearchContext({
+      asin: audiobook.asin,
+      shelfLibraryId: requestRecord?.audiobook?.shelfLibraryId,
+    });
+    logger.info(durationMinutes
+      ? `Fetched runtime: ${durationMinutes} minutes for ASIN ${audiobook.asin}`
+      : `No runtime found for ASIN ${audiobook.asin ?? '(none)'}`);
 
     // Log filter info
     const sizeMBThreshold = 20;
@@ -224,10 +223,8 @@ export async function processSearchIndexers(payload: SearchIndexersPayload, atte
       logger.info(`Will filter ${belowThreshold.length} results < ${sizeMBThreshold} MB (likely ebooks)`);
     }
 
-    // Get ranking algorithm and language-specific stop words
+    // Get ranking algorithm
     const ranker = getRankingAlgorithm();
-    const region = await configService.getAudibleRegion() as AudibleRegion;
-    const langConfig = getLanguageForRegion(region);
 
     // Rank results with indexer priorities and flag configs
     // Note: rankTorrents filters out results < 20 MB internally, and here also results under

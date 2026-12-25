@@ -127,6 +127,7 @@ describe('BookDate swipe: library and active-request checks', () => {
 
   it('reports alreadyRequested when this user already has a request for the book', async () => {
     requests.sameUser = { id: 'req-mine' };
+    prismaMock.audiobook.findFirst.mockResolvedValue({ id: 'ab-1', title: 'Owned Book', author: 'Owned Author', audibleAsin: ASIN } as any);
 
     const { payload } = await swipeRight();
 

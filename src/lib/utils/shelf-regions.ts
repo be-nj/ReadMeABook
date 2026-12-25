@@ -13,7 +13,7 @@ import { AUDIBLE_REGIONS, type AudibleRegion } from '@/lib/types/audible';
 
 /** Narrow an untrusted value to a known Audible region code. */
 export function asAudibleRegion(value: unknown): AudibleRegion | undefined {
-  return typeof value === 'string' && value in AUDIBLE_REGIONS ? (value as AudibleRegion) : undefined;
+  return typeof value === 'string' && Object.prototype.hasOwnProperty.call(AUDIBLE_REGIONS, value) ? (value as AudibleRegion) : undefined;
 }
 
 /**

@@ -33,9 +33,10 @@ RMAB binds to a **single** Audiobookshelf library via the scalar config
 
 - Arbitrary rule-based routing engine (see ADR-0001 — a typed two-axis model is
   deliberate).
-- Fanning every search across all regions and merging (see ADR-0002 — search is
-  one region per query).
-- Changing the matcher: it is already ASIN-global and library-agnostic.
+- Fanning every search across all Shelves and merging (see ADR-0002 and its
+  amendment — search is one Shelf per query, over that Shelf's region set).
+- Changing how the matcher compares books: it is already ASIN-global. It only
+  leaves out rows of libraries that are no longer enabled.
 
 ## Concept
 
@@ -44,20 +45,40 @@ and an ordered **Audience** tier (`kids` < `teen` < `adult`, extensible), bound
 to one ABS library and one media output path. The occupied (Language × Audience)
 cells form a sparse matrix.
 
-- **Owned** = union of all Shelves (matcher unchanged).
+- **Owned** = union of all Shelves. `plex_library` rows of a library that was
+  turned off stay (delivered requests keep their link, turning it on again
+  restores everything) but do not count: `ownedRows()` in
+  `src/lib/services/owned-libraries.ts`. Plex, or no library set up = every row counts.
 - **Search** is scoped to **one Shelf** per query and fans out over that
   Shelf's Audible **region set** (`regions`, home store first — e.g. en:
   `us`+`uk`, de: `de`); defaults to the **Primary Shelf** until the user picks
   one (ADR-0002 amendment, 2026-10-16). Results carry their `region`.
   (BookDate may cover all languages by rotating regions over time.)
+- **Saved shelf of a book:** `audiobooks.shelf_library_id` decides;
+  `shelf_media_path` identifies the shelf only when no id was saved. Imports use the shelf's current media path (`importShelfOf`,
+  `src/lib/services/request-shelf.ts`). The shelf is written only once a request
+  is accepted.
+- **Release searches** take runtime and language (stop words, Anna's Archive) from
+  the book's own shelf or store (`src/lib/services/book-search-context.ts`).
 - **Region set helpers:** `src/lib/utils/shelf-regions.ts`; shelf list for
   the UI: `GET /api/shelves` (`src/lib/services/shelf-labels.ts`).
 - **Routing** of a request: auto-*suggest* from `language` (reliable) +
   audience-from-genres (best-guess); always overridable in the request dialog.
   Audience falls back **upward** to the next more-adult tier when its exact tier
   has no Shelf (never younger — the safe direction); Language has **no**
-  fallback (a book whose language matches no Shelf is requestable only by manual
-  Shelf selection). Primary Shelf is the last-resort fallback.
+  fallback.
+- **No Shelf matches** (several Shelves; other language, only younger Shelves, or
+  the lookup failed): the dialog asks for a Shelf. A request without the dialog
+  (API token, Discord, shelf sync, watched lists, BookDate) waits in
+  `awaiting_approval`, also for auto-approved users, until an admin approves it
+  with a library ([request-approval.md](../admin-features/request-approval.md)).
+  Bulk Import refuses the row, Manual Import asks. One Shelf: every book goes there.
+- **Audience unknown** (Audible unreachable or no genres): a kids or teen Shelf
+  needs an admin's Force; the message says the audience is unknown.
+- **Shelf removed while a request is open:** the import stops with
+  `Library not set up any more: …` instead of filing into the old folder
+  ([file-organization.md](../phase3/file-organization.md)); ebooks still go beside
+  their audiobook.
 
 See `CONTEXT.md` for the full glossary and `docs/adr/` for the two load-bearing
 decisions.
@@ -67,8 +88,10 @@ decisions.
 - `audiobookshelf.library_id` (scalar) + `audible.region` (scalar) + `media_dir`
   are migrated transparently into a single **Shelf** marked primary. One Shelf ==
   today's behaviour exactly.
-- A Prisma migration seeds that first Shelf; no user action required; existing
-  tests stay green.
+- No migration seeds that first Shelf: `ConfigurationService.getShelves()` derives
+  it when the settings are read (`src/lib/utils/shelf-config.ts`), and the first
+  save of the Library settings stores it in `audiobookshelf.shelves`. No user
+  action required; existing tests stay green.
 
 ## Delivery (stacked, independently mergeable PRs)
 
@@ -84,6 +107,4 @@ decisions.
 ## Open questions
 
 - Final naming (Shelf vs library vs other) — maintainer's call.
-- Whether the primary-Shelf concept should split into separate "search default"
-  and "routing fallback" settings (kept unified here).
 - BookDate region-rotation cadence.

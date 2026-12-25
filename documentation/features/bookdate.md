@@ -83,12 +83,14 @@ Personalized audiobook discovery using OpenAI/Claude APIs. Admin configures AI p
 - DELETE `/api/bookdate/swipes` - Clear ALL users' swipe history (Admin only)
 
 **User Preferences:**
-- GET `/api/bookdate/preferences` - Get user's BookDate preferences (libraryScope, favoriteBookIds, customPrompt, onboardingComplete) (All authenticated)
+- GET `/api/bookdate/preferences` - Get user's BookDate preferences (libraryScope, libraryId, favoriteBookIds, customPrompt, onboardingComplete) (All authenticated)
 - PUT `/api/bookdate/preferences` - Update user's preferences (All authenticated)
   - Accepts `libraryScope` ('full' | 'rated' | 'favorites'), `favoriteBookIds` (array, max 25), `customPrompt` (max 1000 chars), and `onboardingComplete` (boolean)
+  - `libraryId` ("Recommend from"): one configured library, null/empty = all; an unknown id → 400, nothing saved. GET returns null for a library that is no longer configured. A changed value deletes the user's unswiped recommendations, so the next ones come from the new library; swiped ones stay for undo
   - Validates favorites scope requires at least 1 book selected
+- GET `/api/bookdate/libraries` - Libraries to choose from: the shelves with their Audiobookshelf names, or the one Plex library (All authenticated)
 - GET `/api/bookdate/library` - Get user's full library for book picker modal (All authenticated)
-  - Returns books with id, title, author, coverUrl
+  - Returns books with id, title, author, coverUrl, from every configured library
   - **Cover priority:** Library cached cover → Audible cache → null (see library-thumbnail-cache.md)
 
 **Recommendations:**
@@ -139,7 +141,8 @@ Personalized audiobook discovery using OpenAI/Claude APIs. Admin configures AI p
 ## AI Prompt Flow
 
 1. **Context Gathering:**
-   - Get user's library books (max 40, filtered by scope)
+   - Get user's library books (max 40, filtered by scope and selected library, `src/lib/bookdate/library-selection.ts`)
+     - Favorites with none in the selected library: warning, full library, and no favorites instruction in the prompt
      - **Local Admin Users:** Use cached ratings (from system Plex token configured during setup)
      - **Plex-Authenticated Users (including admins):** Fetch library with user's token to get personal ratings
    - Get recent swipes (max 10, prioritized: non-dismiss actions first, then dismissals)
@@ -168,7 +171,7 @@ Personalized audiobook discovery using OpenAI/Claude APIs. Admin configures AI p
    - Request: 20 recommendations (expect ~10 after filtering)
 
 3. **Post-Processing:**
-   - Match to Audnexus (database cache first, API fallback); with the language filter on and the first result in another language, the API pick needs an explicitly accepted language and title share >= 0.8, else no match ([audible-language-filter.md](../integrations/audible-language-filter.md))
+   - Match to Audnexus (database cache first, API fallback; with a selected library its shelf's stores in order, home store first, else the global store); with the language filter on and the first result in another language, the API pick needs an explicitly accepted language and title share >= 0.8, else no match ([audible-language-filter.md](../integrations/audible-language-filter.md))
    - Filter: Already in library (uses centralized audiobook-matcher.ts - same as homepage), already requested, already swiped
    - Two-stage library filtering:
      - Stage 1: Fuzzy match with AI-provided title/author (before Audnexus)
@@ -183,7 +186,7 @@ Personalized audiobook discovery using OpenAI/Claude APIs. Admin configures AI p
 
 **Right Swipe Flow:**
 1. User swipes right (150px minimum) → Shows confirmation toast
-2. User selects "Request" → Creates `Audiobook` + `Request` records + triggers search job
+2. User selects "Request" → Creates `Audiobook` + `Request` records + triggers search job; a new request's book is filed into a shelf by language/audience ([multi-library-prd.md](multi-library-prd.md))
 3. User selects "Mark as Known" → Records swipe only (no request)
 4. Request appears in `/requests` page, search job begins automatically (same as regular requests)
 
@@ -273,7 +276,7 @@ Personalized audiobook discovery using OpenAI/Claude APIs. Admin configures AI p
 - **Per-User:** Each user has separate cache
 - **Return Behavior:** Shows all remaining unswiped cached recommendations when user returns
 - **Invalidation:** Cleared when config changes or user clears manually
-- **Persistence:** Remains until swiped (no expiration)
+- **Persistence:** Remains until swiped (no expiration) or "Recommend from" changes
 - **Refill:** User manually requests more when cache is empty
 
 ## Mobile UX

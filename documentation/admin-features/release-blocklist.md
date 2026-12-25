@@ -48,6 +48,8 @@ Delete behavior:
 |---|---|
 | `cancelled` (by the user or an admin) | never replaced; result `cancelled_by_user` |
 | `failed`/`warn`, attempt added a block (`BlockedRelease.createdAt >= request.createdAt`) | replaced at once, count unchanged |
+| any user's `failed` request held by the edition check (`errorMessage` starts with `EDITION_HELD_PREFIX`) | never requested; result `held_for_edition` (`heldForEditionSkip()`, checked before the backoff). The finished download waits for an admin (Import Anyway) or a manual request |
+| any user's `failed`/`warn` request whose library was removed before the import (`errorMessage` starts with `SHELF_REMOVED_PREFIX`) | never requested until a person acts ([file-organization.md](../phase3/file-organization.md#library-removed-before-the-import)) |
 | `failed`/`warn`, no new block | replaced once `updatedAt + wait(count)` has passed, new request gets `count + 1`; before that `retry_not_due` |
 | any user's `failed` request with `errorMessage` = `REMOVED_FROM_LIBRARY_MESSAGE` (book left the library, no audio left, #214) | never requested, for any user, blocks or not; result `removed_from_library` (`removedFromLibrarySkip()`, checked first). A manual request brings it back |
 

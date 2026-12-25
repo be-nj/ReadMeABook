@@ -8,12 +8,14 @@ import { requireAuth, requireAdmin, AuthenticatedRequest } from '@/lib/middlewar
 import { prisma } from '@/lib/db';
 import { RMABLogger } from '@/lib/utils/logger';
 import { hidePlacementRecord } from '@/lib/services/request-detail-query';
+import { getConfigService } from '@/lib/services/config.service';
+import { awaitsShelfChoice } from '@/lib/services/request-approval-shelf';
 
 const logger = RMABLogger.create('API.Admin.Requests.PendingApproval');
 
 /**
  * GET /api/admin/requests/pending-approval
- * Get all requests with status 'awaiting_approval'
+ * Get all requests with status 'awaiting_approval'; `needsShelf` marks one whose library has to be chosen
  */
 export async function GET(request: NextRequest) {
   return requireAuth(request, async (req: AuthenticatedRequest) => {
@@ -38,9 +40,13 @@ export async function GET(request: NextRequest) {
           orderBy: { createdAt: 'desc' },
         });
 
+        const shelves = await getConfigService().getShelves();
         return NextResponse.json({
           success: true,
-          requests: requests.map((r) => hidePlacementRecord(r)),
+          requests: requests.map((r) => ({
+            ...hidePlacementRecord(r),
+            ...(awaitsShelfChoice(r, shelves) && { needsShelf: true }),
+          })),
           count: requests.length,
         });
       } catch (error) {

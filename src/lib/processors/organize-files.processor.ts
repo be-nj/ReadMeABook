@@ -7,6 +7,9 @@ import { OrganizeFilesPayload, getJobQueueService } from '../services/job-queue.
 import path from 'path';
 import { prisma } from '../db';
 import { getFileOrganizer } from '../utils/file-organizer';
+import { resolveExistingPath } from '../utils/resolve-existing-path';
+import { importShelfOf, ShelfRemovedError } from '../services/request-shelf';
+import { stopImport } from './organize-stop';
 import { RMABLogger } from '../utils/logger';
 import { getConfigService } from '../services/config.service';
 import { getDownloadClientManager } from '../services/download-client-manager.service';
@@ -24,16 +27,16 @@ import {
   ebookEvidence as buildEbookEvidence,
   reportImportStatus,
 } from './organize-evidence';
-import { getAudibleService } from '../integrations/audible.service';
+import { lookUpBookDetails } from '../services/request-book-details';
 import { addAutoBlock } from '../services/blocklist.service';
 import { updateRequestUnlessStopped } from '../utils/request-stop-guard';
 import { COMPLETED_STATUSES } from '../constants/request-statuses';
-import { findEditionMismatch, holdForEdition } from './organize-edition-check';
+import { findEditionMismatch, holdForEdition, isEditionAccepted } from './organize-edition-check';
 import { createMergeProgressReporter } from '../utils/merge-progress';
 import { createAudibleDetailsLoader, readMetadataTaggingEnabled, resolveTagDetails } from './organize-tag-details';
 import { readImportLibrarySettings, recordLinkOutcome, refuseLinkedImport } from './organize-library-placement';
 import { applyPostImportCategory } from './post-import-category';
-import { triggerScanAfterImport } from './post-import-scan';
+import { hasEbookLibrary, triggerScanAfterImport } from './post-import-scan';
 import { preferredEbookFile } from '../utils/import-inventory';
 import { findEbookOnDisk } from '../utils/ebook-on-disk';
 import { recordEbookPlacement } from '../utils/ebook-placement';
@@ -254,7 +257,10 @@ export async function processOrganizeFiles(payload: OrganizeFilesPayload, run: I
 
     // Get file organizer, filing into this audiobook's routed shelf path when set
     // (multi-library); otherwise the global media_dir.
-    const organizer = await getFileOrganizer(audiobook.shelfMediaPath);
+    const shelf = await importShelfOf(audiobook);
+    const organizer = await getFileOrganizer(shelf.shelfMediaPath);
+    // The entry on disk: a client can report a name with a trailing space or dot the filesystem dropped
+    const sourcePath = await resolveExistingPath(downloadPath).catch(() => downloadPath);
 
     // Byte-compare existing library files only when a delete will depend on it
     const compareExisting = await deleteMayFollow(requestId, downloadPath, downloadHistoryId, cleanupSource);
@@ -280,9 +286,9 @@ export async function processOrganizeFiles(payload: OrganizeFilesPayload, run: I
     const tagDetails = await tagDetailsPending;
 
     // A client download that is probably another recording waits for an admin (manual and bulk imports: a person chose the files)
-    if (typeof cleanupSource !== 'boolean' && !payload.acceptEdition) {
-      const mismatch = await findEditionMismatch(downloadPath, audiobook.audibleAsin, loadAudibleDetails, logger);
-      if (mismatch) return await holdForEdition(requestId, mismatch, logger);
+    if (typeof cleanupSource !== 'boolean' && !payload.acceptEdition && !(await isEditionAccepted(downloadHistoryId))) {
+      const mismatch = await findEditionMismatch(sourcePath, audiobook.audibleAsin, loadAudibleDetails, logger);
+      if (mismatch) return await holdForEdition(requestId, downloadHistoryId, mismatch, logger);
     }
 
     // Organize files (pass template, logger, and rename config to file organizer). The merge's
@@ -290,7 +296,7 @@ export async function processOrganizeFiles(payload: OrganizeFilesPayload, run: I
     // (a failed 100 is issued once more; if that fails too, the percent shows until the request leaves processing)
     const mergeProgress = createMergeProgressReporter(requestId, logger);
     const result = await organizer.organize(
-      downloadPath,
+      sourcePath,
       {
         title: audiobook.title,
         author: audiobook.author,
@@ -421,7 +427,7 @@ export async function processOrganizeFiles(payload: OrganizeFilesPayload, run: I
     await createEbookRequestIfEnabled(requestId, audiobook, request.userId, result.targetPath, logger);
 
     // Trigger filesystem scan if enabled (Plex or Audiobookshelf)
-    await triggerScanAfterImport('audiobook', logger, audiobook.shelfLibraryId);
+    await triggerScanAfterImport('audiobook', logger, shelf.shelfLibraryId);
 
     const configService = getConfigService();
 
@@ -466,6 +472,8 @@ export async function processOrganizeFiles(payload: OrganizeFilesPayload, run: I
     // these fail once with a message telling the admin to re-run them.
     const isManualImport = !downloadHistoryId && typeof cleanupSource === 'boolean';
     const isClientDownload = !isManualImport;
+    // The library chosen for the book was removed: an admin decides where it goes
+    if (error instanceof ShelfRemovedError) return await stopImport(requestId, error.message, isManualImport, logger);
     const detail = rawErrorMessage
       .replace(/^(File|Ebook) organization failed:\s*/, '')
       .replace(/[.\s]+$/, '');
@@ -801,8 +809,7 @@ async function processEbookOrganization(
   if (book.audibleAsin && !series) {
     try {
       logger.info(`Missing series data for ebook, fetching from Audnexus for ASIN: ${book.audibleAsin}`);
-      const audibleService = getAudibleService();
-      const audnexusData = await audibleService.getAudiobookDetails(book.audibleAsin);
+      const audnexusData = await lookUpBookDetails(book.audibleAsin);
 
       if (audnexusData) {
         const updates: Record<string, any> = {};
@@ -859,7 +866,9 @@ async function processEbookOrganization(
   logger.info(`Download source: ${downloadHistory?.downloadClient || 'unknown'} (indexer download: ${isIndexerDownload})`);
 
   // Get file organizer and ebook-specific template (falls back to audiobook template)
-  const organizer = await getFileOrganizer();
+  // The ebook goes to the audiobook's shelf (multi-library), unless ebooks have a library of their own
+  const shelf = (await hasEbookLibrary()) ? null : await importShelfOf(book, { keepRemoved: true });
+  const organizer = await getFileOrganizer(shelf?.shelfMediaPath);
   const ebookTemplateConfig = await prisma.configuration.findUnique({
     where: { key: 'ebook_path_template' },
   });
@@ -1020,8 +1029,8 @@ async function processEbookOrganization(
     logger.error('Failed to queue notification', { error: error instanceof Error ? error.message : String(error) });
   });
 
-  // Trigger filesystem scan if enabled (the ebook library on Audiobookshelf, when set)
-  await triggerScanAfterImport('ebook', logger);
+  // Trigger filesystem scan if enabled (Audiobookshelf: the ebook library when set, else the shelf's)
+  await triggerScanAfterImport('ebook', logger, shelf?.shelfLibraryId);
 
   const configService = getConfigService();
 

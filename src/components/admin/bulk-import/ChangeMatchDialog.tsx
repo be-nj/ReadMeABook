@@ -12,6 +12,8 @@
 
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { MagnifyingGlassIcon, MusicalNoteIcon, XMarkIcon } from '@heroicons/react/24/outline';
+import { ShelfScopeSelect } from '@/components/ui/ShelfScopeSelect';
+import { useShelves } from '@/lib/hooks/useAudiobooks';
 import { fetchWithAuth } from '@/lib/utils/api';
 import { focusables } from '@/components/library/LibraryDialog';
 import { formatDuration } from '@/components/library/card-display';
@@ -30,6 +32,9 @@ interface ChangeMatchDialogProps {
   book: ScannedBook;
   onChoose: (candidate: MatchCandidate) => void;
   onClose: () => void;
+  /** The shelf whose Audible stores are searched; '' = the primary one */
+  shelf: string;
+  onShelfChange: (libraryId: string) => void;
   /** Puts focus back on the row's Change match / Find match button (a mouse click may not focus it). */
   restoreFocus: () => void;
 }
@@ -56,9 +61,9 @@ export function statusText(state: SearchState): string {
 }
 
 /** GET the match search; null when aborted (a newer search or the dialog closed). */
-async function searchMatches(q: string, signal: AbortSignal): Promise<SearchState | null> {
+async function searchMatches(q: string, shelf: string, signal: AbortSignal): Promise<SearchState | null> {
   try {
-    const res = await fetchWithAuth(`/api/admin/bulk-import/match?q=${encodeURIComponent(q)}`, { signal });
+    const res = await fetchWithAuth(`/api/admin/bulk-import/match?q=${encodeURIComponent(q)}${shelf ? `&shelf=${encodeURIComponent(shelf)}` : ''}`, { signal });
     const data = await res.json().catch(() => ({}));
     if (signal.aborted) return null;
     if (!res.ok) {
@@ -70,7 +75,9 @@ async function searchMatches(q: string, signal: AbortSignal): Promise<SearchStat
   }
 }
 
-export function ChangeMatchDialog({ book, onChoose, onClose, restoreFocus }: ChangeMatchDialogProps) {
+export function ChangeMatchDialog({ book, onChoose, onClose, shelf, onShelfChange, restoreFocus }: ChangeMatchDialogProps) {
+  const { shelves } = useShelves();
+  const shelfRef = useRef(shelf);
   const titleId = useId();
   const panelRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -98,7 +105,7 @@ export function ChangeMatchDialog({ book, onChoose, onClose, restoreFocus }: Cha
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
-    void searchMatches(q, controller.signal).then((next) => {
+    void searchMatches(q, shelfRef.current, controller.signal).then((next) => {
       if (!next) return;
       setState(next);
       if (next.phase === 'done' && next.results.length > 0 && document.activeElement === inputRef.current && isPhone()) {
@@ -112,6 +119,12 @@ export function ChangeMatchDialog({ book, onChoose, onClose, restoreFocus }: Cha
     if (!q) return;
     setState({ phase: 'loading' });
     startSearch(q);
+  };
+
+  const changeShelf = (libraryId: string) => {
+    shelfRef.current = libraryId;
+    onShelfChange(libraryId);
+    if (state.phase !== 'idle') runSearch(query);
   };
 
   // Focus the field (text selected) and run the open search; focus goes back to the row's button on close.
@@ -219,6 +232,8 @@ export function ChangeMatchDialog({ book, onChoose, onClose, restoreFocus }: Cha
             Search
           </button>
         </form>
+
+        <ShelfScopeSelect id={`${titleId}-shelf`} shelves={shelves} value={shelf} onChange={changeShelf} className="px-4 pb-2" />
 
         <p role="status" aria-live="polite" className="px-4 pb-2 text-xs text-gray-500 dark:text-gray-400 min-h-[1.25rem]">
           {statusText(state)}

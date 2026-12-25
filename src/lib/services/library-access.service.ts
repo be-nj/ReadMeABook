@@ -12,6 +12,7 @@
 
 import { prisma } from '@/lib/db';
 import { getConfigService } from '@/lib/services/config.service';
+import { deliveredToDisabledLibrary } from '@/lib/services/owned-libraries';
 import { findPlexMatch, type AudiobookMatchInput } from '@/lib/utils/audiobook-matcher';
 import { RMABLogger } from '@/lib/utils/logger';
 import { RE_REQUESTABLE_STATUSES } from '@/lib/services/request-rerequest';
@@ -55,13 +56,14 @@ export const HOLDING_REQUEST_WHERE = { type: 'audiobook', status: 'available', d
 /**
  * The one "in the library" test (creator, grant, approval): a live `available` audiobook request
  * for the ASIN (any user, not an access request), else findPlexMatch. `availableRequest`: the
- * creator already looked that request up (true: found, false: none), so it is not read twice.
+ * creator already looked that request up (true: found, false: none), so it is not read twice. A book
+ * delivered to a library that is now off is not held by its request.
  */
 export async function libraryHolding(book: AudiobookMatchInput, availableRequest?: boolean): Promise<LibraryHolding | null> {
   const viaRequest = availableRequest ?? (Boolean(book.asin) && (await prisma.request.count({
     where: { audiobook: { audibleAsin: book.asin }, ...HOLDING_REQUEST_WHERE },
   })) > 0);
-  if (viaRequest) return { via: 'request' };
+  if (viaRequest && !(await deliveredToDisabledLibrary(book.asin))) return { via: 'request' };
   const match = await findPlexMatch(book);
   if (!match) return null;
   const exact = Boolean(match.asin) && match.asin!.toLowerCase() === book.asin.toLowerCase();

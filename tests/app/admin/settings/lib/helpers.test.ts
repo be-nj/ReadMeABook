@@ -150,6 +150,22 @@ describe('admin settings helpers', () => {
     expect(getTabValidation('prowlarr', changed, baseSettings, validated)).toBe(false);
   });
 
+  it('the library tab in Audiobookshelf mode needs a passed test and complete libraries', async () => {
+    const { getTabValidation, shelvesIncomplete } = await import('@/app/admin/settings/lib/helpers');
+    const tested = { plex: false, audiobookshelf: true, oidc: false, registration: false, prowlarr: false, download: false, paths: false };
+    const shelf = { libraryId: 'a', language: 'de', audience: 'adult', region: 'de', regions: ['de'], mediaPath: '/m/a', isPrimary: true };
+    const withShelves = (...shelves: unknown[]) =>
+      ({ ...baseSettings, backendMode: 'audiobookshelf', audiobookshelf: { ...baseSettings.audiobookshelf, shelves } }) as never;
+
+    expect(getTabValidation('library', withShelves(shelf), baseSettings as never, tested)).toBe(true);
+    expect(getTabValidation('library', withShelves(shelf), baseSettings as never, { ...tested, audiobookshelf: false })).toBe(false);
+    expect(getTabValidation('library', withShelves(shelf, { ...shelf, mediaPath: ' ' }), baseSettings as never, tested)).toBe(false);
+    expect(shelvesIncomplete(withShelves())).toContain('at least one library');
+    expect(shelvesIncomplete(withShelves({ ...shelf, language: '' }))).toContain('Audible store');
+    expect(shelvesIncomplete(withShelves({ ...shelf, mediaPath: '' }))).toContain('media output path');
+    expect(shelvesIncomplete(baseSettings as never)).toBeNull();
+  });
+
   it('returns true for auth tab when OIDC is disabled', async () => {
     const { getTabValidation } = await import('@/app/admin/settings/lib/helpers');
     const validated = {

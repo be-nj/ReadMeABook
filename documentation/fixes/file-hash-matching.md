@@ -151,6 +151,7 @@ model Audiobook {
 |---|---|---|
 | Path | `rel` = RMAB folder relative to the canonical `media_dir` (none when empty or starting with `..`). Exact: row path (`\` → `/`, no trailing `/`, NFC) equals RMAB's folder (as stored or canonical). Suffix-only: the path equals `rel` or ends with `'/' + rel` (another mount, another ABS library folder). Missing and 404 items skipped | exact: on its own (a hash difference does not block it); suffix-only: files hash equal, or `addedAt` in the window (one-segment `rel`, e.g. template `{title}`: files hash only) |
 | `audiobook.fileFormat` is an ebook format | the folder on record may be the ebook's (an ebook import overwrites `filePath`) | every path candidate needs the files hash |
+| Multi-library: the row is in another library than the book's shelf, or linked to another audiobook | suffix-only path candidates | the files hash (two shelves can hold the same relative folder) |
 | Several qualified | the qualified ones | exactly 1 with files hash = `audiobook.filesHash`; else ambiguous |
 | None qualified | rows in the window, not linked to another audiobook (`absItemId`, or linked / ASIN-matched earlier in this run), not at another audiobook's folder (its path, or a path ending with that folder relative to `media_dir`); oldest first, at most 20 (`HASH_FALLBACK_LIMIT`) | exactly 1 equal files hash; 2+ ambiguous |
 

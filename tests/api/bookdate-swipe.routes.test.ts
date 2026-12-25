@@ -17,6 +17,7 @@ const audibleServiceMock = vi.hoisted(() => ({
   getAudiobookDetails: vi.fn(),
 }));
 const configServiceGet = vi.hoisted(() => vi.fn());
+const getShelves = vi.hoisted(() => vi.fn(async (): Promise<unknown[]> => []));
 const jobQueueMock = vi.hoisted(() => ({
   addSearchJob: vi.fn().mockResolvedValue(undefined),
   addNotificationJob: vi.fn().mockResolvedValue(undefined),
@@ -36,7 +37,7 @@ vi.mock('@/lib/integrations/audible.service', () => ({
 }));
 
 vi.mock('@/lib/services/config.service', () => ({
-  getConfigService: () => ({ get: configServiceGet }),
+  getConfigService: () => ({ get: configServiceGet, getShelves, getAudibleRegion: async () => 'us' }),
 }));
 
 vi.mock('@/lib/services/job-queue.service', () => ({
@@ -54,6 +55,7 @@ function pastIso(days = 30): string {
 describe('BookDate swipe — release-date gate', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    getShelves.mockResolvedValue([]);
     // Right swipes run the real library check (findPlexMatch); default: book not in the library
     prismaMock.plexLibrary.findMany.mockResolvedValue([]);
     jobQueueMock.addSearchJob.mockResolvedValue(undefined);
@@ -160,6 +162,26 @@ describe('BookDate swipe — release-date gate', () => {
       })
     );
     expect(jobQueueMock.addSearchJob).toHaveBeenCalled();
+  });
+
+  it('a book the user already requested keeps its saved shelf', async () => {
+    authRequest.json.mockResolvedValue({ recommendationId: 'rec-dup', action: 'right', markedAsKnown: false });
+    prismaMock.bookDateRecommendation.findUnique.mockResolvedValueOnce({
+      id: 'rec-dup', userId: 'user-1', title: 'Old Book', author: 'Old Author', audnexusAsin: 'B0TEST0002',
+    } as any);
+    prismaMock.bookDateSwipe.create.mockResolvedValueOnce({} as any);
+    audibleServiceMock.getAudiobookDetails.mockResolvedValue({ releaseDate: pastIso(365), language: 'english' });
+    prismaMock.audiobook.findFirst.mockResolvedValueOnce({ id: 'ab-dup', title: 'Old Book', author: 'Old Author', audibleAsin: 'B0TEST0002' } as any);
+    prismaMock.request.findFirst.mockResolvedValueOnce({ id: 'req-dup', status: 'downloading' } as any);
+    getShelves.mockResolvedValue([
+      { libraryId: 'en-lib', language: 'en', audience: 'adult', region: 'us', regions: ['us'], mediaPath: '/m/en', isPrimary: true },
+    ]);
+
+    const { POST } = await import('@/app/api/bookdate/swipe/route');
+    expect((await (await POST({} as any)).json()).success).toBe(true);
+
+    expect(prismaMock.request.create).not.toHaveBeenCalled();
+    for (const [args] of prismaMock.audiobook.update.mock.calls) expect(args.data).not.toHaveProperty('shelfLibraryId');
   });
 
   it('creates pending request and runs search when unreleased + setting OFF', async () => {
