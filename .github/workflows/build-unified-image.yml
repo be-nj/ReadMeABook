@@ -1,7 +1,7 @@
 # Release image build. Docs: documentation/deployment/ci-workflows.md
 # Publishes only from v* tags (a tag push, or a manual dispatch run on a tag).
 # A manual dispatch on a branch runs the tests and builds both arches, but
-# skips login, push, cache writes, the build summary and both Discord posts.
+# skips login, push, cache writes, the build summary and the test run's Discord post.
 name: Build and Publish Unified Docker Image
 
 on:
