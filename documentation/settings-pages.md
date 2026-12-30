@@ -25,6 +25,7 @@ src/app/admin/settings/
     │   ├── useLibrarySettings.ts
     │   ├── PlexSection.tsx
     │   ├── AudiobookshelfSection.tsx
+    │   ├── ShelfEditor.tsx          # Library cards: stores, audience, media path
     │   └── index.ts
     ├── AuthTab/                  # Authentication (OIDC + Manual)
     │   ├── AuthTab.tsx
