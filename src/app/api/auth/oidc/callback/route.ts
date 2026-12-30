@@ -5,6 +5,8 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuthProvider } from '@/lib/services/auth';
+import { clearOidcStateCookie, hasOidcStateCookie } from '@/lib/services/auth/oidc-state-cookie';
+import { scriptString } from '@/lib/utils/inline-script';
 import { getBaseUrl } from '@/lib/utils/url';
 import { RMABLogger } from '@/lib/utils/logger';
 
@@ -27,6 +29,12 @@ export async function GET(request: NextRequest) {
 
   if (!code || !state) {
     return NextResponse.redirect(`${baseUrl}/login?error=${encodeURIComponent('Missing authorization code or state')}`);
+  }
+
+  // Checked before the state is used up, so a link opened elsewhere cannot end the real sign-in
+  if (!hasOidcStateCookie(request, state)) {
+    logger.warn('Callback refused: the sign-in was not started in this browser');
+    return NextResponse.redirect(`${baseUrl}/login?error=${encodeURIComponent('This sign-in was not started in this browser, or it took too long. Please sign in again.')}`);
   }
 
   try {
@@ -94,7 +102,7 @@ export async function GET(request: NextRequest) {
             // Use JavaScript redirect with hash parameter for compatibility
             // Hash params aren't sent to server, so tokens stay client-side
             setTimeout(() => {
-              window.location.href = '${redirectUrl}';
+              window.location.href = ${scriptString(redirectUrl)};
             }, 100);
           </script>
         </body>
@@ -107,6 +115,8 @@ export async function GET(request: NextRequest) {
         'Content-Type': 'text/html',
       },
     });
+
+    clearOidcStateCookie(response, state);
 
     // Set tokens in cookies (httpOnly: false so JavaScript can read them)
     response.cookies.set('accessToken', result.tokens.accessToken, {

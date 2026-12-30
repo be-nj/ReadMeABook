@@ -408,10 +408,14 @@ oidc.admin_claim_value       = 'readmeabook-admin'
   - Only users with access to the configured Plex server can authenticate
   - Prevents any Plex user from accessing the instance
   - machineIdentifier stored during setup/settings configuration (architectural optimization)
+- **Callback pages** (`oidc/callback`, `plex/callback`): the address they navigate to is written into the inline script with `scriptString` (`src/lib/utils/inline-script.ts`): JSON literal, `< > &` and U+2028/2029 escaped. `encodeURIComponent` alone leaves `'` (names like `O'Brien`)
+- **OIDC state cookie** (`src/lib/services/auth/oidc-state-cookie.ts`): `oidc/login` sets `rmab_oidc_<16 hex of sha256(state)>` = state: HttpOnly, SameSite=Lax, Path=/api/auth/oidc, 10 min, `Secure` only when the first `X-Forwarded-Proto` is `https`. One per sign-in (several tabs work). `oidc/callback` without it → `/login?error=`, state not used up
+  - Login opened under another host than `getBaseUrl()` (the callback's host) is first redirected there once (`?moved=1`), so the cookie lands on the right host
 - **OIDC PKCE**: All OIDC flows use PKCE (Proof Key for Code Exchange) for enhanced security
 
 ## Fixed Issues
 
+- **Callback page script text:** a user name with `'` broke the OIDC/Plex callback page's script (no sign-in for `O'Brien`) or ran as script; OIDC callback links also worked in any browser. Fix: `scriptString` + OIDC state cookie (Security).
 - **OIDC accounts:** OIDC sign-in is kept to OIDC accounts.
 - **Plex profile identity:** profile sign-in takes the profile's identity from Plex and requires a profile from the account's Home list.
 - **Admin sign-in account checks:** `/api/auth/admin/login` now applies the same account checks as the regular local sign-in (pending approval, rejected) and also refuses deleted accounts.

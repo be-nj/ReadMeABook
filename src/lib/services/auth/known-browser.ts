@@ -95,7 +95,7 @@ export function readKnownBrowserCookie(request: NextRequest): string | undefined
 }
 
 /** True when the request reached the app over https (first X-Forwarded-Proto value) */
-function arrivedOverHttps(request: NextRequest): boolean {
+export function arrivedOverHttps(request: NextRequest): boolean {
   const proto = request.headers.get('x-forwarded-proto');
   return proto?.split(',')[0].trim().toLowerCase() === 'https';
 }

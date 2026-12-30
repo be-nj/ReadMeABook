@@ -5,6 +5,7 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPrismaMock } from '../helpers/prisma';
+import { runCallbackPage, usernameFromHash } from '../helpers/callback-page';
 
 const prismaMock = createPrismaMock();
 const plexServiceMock = vi.hoisted(() => ({
@@ -276,6 +277,47 @@ describe('Plex auth routes', () => {
     expect(response.cookies.get('accessToken')?.value).toBe('access-token');
     expect(response.cookies.get('refreshToken')?.value).toBe('refresh-token');
     expect(html).toContain('#authData=');
+  });
+
+  it.each(["O'Brien", "'-(injected=true)-'", '</script><script>injected=true</script>'])(
+    'passes the user name %j to the login page as plain data',
+    async (username) => {
+      plexServiceMock.checkPin.mockResolvedValue('token');
+      plexServiceMock.getUserInfo.mockResolvedValue({ id: 'plex-1', username });
+      configServiceMock.getPlexConfig.mockResolvedValue({ serverUrl: 'http://plex', authToken: 'token', machineIdentifier: 'machine' });
+      plexServiceMock.verifyServerAccess.mockResolvedValue(true);
+      plexServiceMock.getHomeUsers.mockResolvedValue([]);
+      prismaMock.user.count.mockResolvedValue(1);
+      prismaMock.user.upsert.mockResolvedValue({
+        id: 'user-1', plexId: 'plex-1', plexUsername: username, plexEmail: null, role: 'user', avatarUrl: null,
+      });
+
+      const { GET } = await import('@/app/api/auth/plex/callback/route');
+      const response = await GET(
+        makeRequest('http://localhost/api/auth/plex/callback?pinId=4', { accept: 'text/html', host: 'example.com' }) as any
+      );
+      const page = runCallbackPage(await response.text());
+
+      expect(page.injected).toBe(false);
+      expect(page.href).toMatch(/^http:\/\/example\.com\/login\?auth=success#authData=/);
+      expect(usernameFromHash(page.href)).toBe(username);
+    }
+  );
+
+  it('does not run script text from the pinId of the profile selection link', async () => {
+    plexServiceMock.checkPin.mockResolvedValue('token');
+    plexServiceMock.getUserInfo.mockResolvedValue({ id: 'plex-1', username: 'user' });
+    configServiceMock.getPlexConfig.mockResolvedValue({ serverUrl: 'http://plex', authToken: 'token', machineIdentifier: 'machine' });
+    plexServiceMock.verifyServerAccess.mockResolvedValue(true);
+    plexServiceMock.getHomeUsers.mockResolvedValue([{ id: 1 }, { id: 2 }]);
+
+    const { GET } = await import('@/app/api/auth/plex/callback/route');
+    const pinId = "3'-(injected=true)-'";
+    const response = await GET(
+      makeRequest(`http://localhost/api/auth/plex/callback?pinId=${encodeURIComponent(pinId)}`, { accept: 'text/html', host: 'example.com' }) as any
+    );
+
+    expect(runCallbackPage(await response.text()).injected).toBe(false);
   });
 
   it('returns Plex home users when pinId is provided', async () => {

@@ -9,6 +9,7 @@ import { getEncryptionService } from '@/lib/services/encryption.service';
 import { getConfigService } from '@/lib/services/config.service';
 import { getAuthTokenCache } from '@/lib/services/auth-token-cache.service';
 import { generateAccessToken, generateRefreshToken } from '@/lib/utils/jwt';
+import { scriptString } from '@/lib/utils/inline-script';
 import { prisma } from '@/lib/db';
 import { RMABLogger } from '@/lib/utils/logger';
 import { canSignInAsPlexIdentity } from '@/lib/services/auth/plex-identity';
@@ -183,7 +184,7 @@ export async function GET(request: NextRequest) {
               <p>Loading profiles...</p>
               <script>
                 // Redirect to profile selection (token is stored server-side)
-                window.location.href = '${selectProfileUrl}';
+                window.location.href = ${scriptString(selectProfileUrl)};
               </script>
             </body>
           </html>
@@ -318,7 +319,7 @@ export async function GET(request: NextRequest) {
               // Use JavaScript redirect with hash parameter for mobile compatibility
               // Hash params aren't sent to server, so tokens stay client-side
               setTimeout(() => {
-                window.location.href = '${redirectUrl}#authData=${authDataEncoded}';
+                window.location.href = ${scriptString(`${redirectUrl}#authData=${authDataEncoded}`)};
               }, 100);
             </script>
           </body>
