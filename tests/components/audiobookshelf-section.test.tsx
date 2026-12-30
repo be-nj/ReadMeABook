@@ -87,7 +87,7 @@ describe('AudiobookshelfSection — shelves', () => {
     expect(within(enRow).queryByText('Media output path')).not.toBeInTheDocument();
   });
 
-  it('enabling a library adds a shelf defaulted to the global audible region', () => {
+  it('enabling a library adds a shelf with the global audible region and no audience', () => {
     const { onChange, lastShelves } = renderSection([]);
 
     const enRow = rowFor('Audiobooks');
@@ -102,9 +102,19 @@ describe('AudiobookshelfSection — shelves', () => {
       region: 'us', // global audibleRegion
       regions: ['us'],
       language: 'en', // derived from the home store
-      audience: 'adult',
+      audience: '', // the admin chooses it: a kids library must not pass as an adult one
       isPrimary: true, // first shelf becomes primary
     });
+  });
+
+  it('asks for the audience of a new library', () => {
+    const { lastShelves } = renderSection([
+      { libraryId: 'kids-lib', region: 'us', regions: ['us'], language: 'en', audience: '', mediaPath: '/m', isPrimary: true },
+    ]);
+    const row = within(rowFor('Kinder'));
+    expect(row.getByText(/Needed to save/)).toBeInTheDocument();
+    fireEvent.change(row.getByDisplayValue('Select an audience…'), { target: { value: 'kids' } });
+    expect(lastShelves()[0].audience).toBe('kids');
   });
 
   it('adding a store listed after the home store keeps it', () => {

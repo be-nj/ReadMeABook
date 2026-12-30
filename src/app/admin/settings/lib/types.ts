@@ -4,7 +4,7 @@
  */
 
 import type { RequesterTagWarnings } from '@/lib/services/audiobookshelf/requester-tag-users';
-import type { Shelf, ShelfAudience } from '@/lib/services/config.service';
+import type { Shelf as SavedShelf, ShelfAudience } from '@/lib/services/config.service';
 import type { FilePlacement, LinkFallbackNote } from '@/lib/utils/library-placement';
 import type { IndexerServerType } from '@/lib/utils/indexer-server-type';
 
@@ -39,7 +39,10 @@ export interface PlexSettings {
   triggerScanAfterImport: boolean;
 }
 
-export type { Shelf, ShelfAudience };
+export type { ShelfAudience };
+
+/** A library being edited: '' until the admin chose an audience, which saving needs */
+export type Shelf = Omit<SavedShelf, 'audience'> & { audience: ShelfAudience | '' };
 
 /**
  * Audiobookshelf library configuration

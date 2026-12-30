@@ -308,6 +308,8 @@ export const shelvesIncomplete = (settings: Settings): string | null => {
   const shelves = settings.audiobookshelf.shelves || [];
   if (shelves.length === 0) return 'Please enable at least one library';
   if (shelves.some((s) => !s.language)) return 'Please choose an Audible store for every enabled library';
+  const noAudience = shelves.find((s) => !s.audience);
+  if (noAudience) return `Please choose an audience for ${noAudience.name ? `"${noAudience.name}"` : 'every enabled library'}`;
   if (shelves.some((s) => !s.mediaPath.trim())) return 'Please enter a media output path for every enabled library';
   return null;
 };

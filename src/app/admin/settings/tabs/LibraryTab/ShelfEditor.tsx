@@ -64,7 +64,7 @@ export function ShelfEditor({ settings, onChange, libraries }: ShelfEditorProps)
       applyShelves([
         ...shelves,
         withRegions(
-          { libraryId, region, regions: [], language: '', audience: 'adult', mediaPath: '', isPrimary: shelves.length === 0 },
+          { libraryId, region, regions: [], language: '', audience: '', mediaPath: '', isPrimary: shelves.length === 0 },
           [region],
         ),
       ]);
@@ -203,12 +203,18 @@ export function ShelfEditor({ settings, onChange, libraries }: ShelfEditorProps)
                         }
                         className={fieldClass}
                       >
+                        {!shelf.audience && <option value="" disabled>Select an audience…</option>}
                         {SHELF_AUDIENCES.map((a) => (
                           <option key={a.value} value={a.value}>
                             {a.label}
                           </option>
                         ))}
                       </select>
+                      {!shelf.audience && (
+                        <p className="mt-1 text-xs text-amber-700 dark:text-amber-300">
+                          Needed to save. It decides which books may be filed here.
+                        </p>
+                      )}
                     </div>
                     <div className="sm:col-span-2">
                       <label className={subLabelClass}>Media output path</label>

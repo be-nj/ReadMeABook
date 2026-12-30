@@ -162,6 +162,8 @@ describe('admin settings helpers', () => {
     expect(getTabValidation('library', withShelves(shelf, { ...shelf, mediaPath: ' ' }), baseSettings as never, tested)).toBe(false);
     expect(shelvesIncomplete(withShelves())).toContain('at least one library');
     expect(shelvesIncomplete(withShelves({ ...shelf, language: '' }))).toContain('Audible store');
+    expect(shelvesIncomplete(withShelves(shelf, { ...shelf, audience: '', name: 'Hills' }))).toBe('Please choose an audience for "Hills"');
+    expect(getTabValidation('library', withShelves({ ...shelf, audience: '' }), baseSettings as never, tested)).toBe(false);
     expect(shelvesIncomplete(withShelves({ ...shelf, mediaPath: '' }))).toContain('media output path');
     expect(shelvesIncomplete(baseSettings as never)).toBeNull();
   });
