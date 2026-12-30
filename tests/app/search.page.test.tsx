@@ -160,7 +160,6 @@ describe('SearchPage', () => {
         isLoadingMore: false,
         loadMore: loadMoreMock,
         failedRegions: [],
-      failedRegions: [],
       });
     const renderPage = async () => {
       const { default: SearchPage } = await import('@/app/search/page');
