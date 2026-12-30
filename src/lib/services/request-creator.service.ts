@@ -155,7 +155,7 @@ export async function createRequestForUser(
     if (audnexusData?.seriesPart) seriesPart = audnexusData.seriesPart;
     if (audnexusData?.seriesAsin) seriesAsin = audnexusData.seriesAsin;
     if (audnexusData?.language) bookLanguage = audnexusData.language;
-    if (audnexusData?.genres) bookGenres = audnexusData.genres;
+    if (audnexusData?.primaryGenres) bookGenres = audnexusData.primaryGenres;
   } catch (error) {
     logger.warn(`Failed to fetch Audnexus data for ASIN ${audiobook.asin}: ${error instanceof Error ? error.message : 'Unknown error'}`);
   }
@@ -171,7 +171,7 @@ export async function createRequestForUser(
     asin: audiobook.asin,
     title: audiobook.title,
     saved: audiobookRecord,
-    details: async () => ({ language: bookLanguage, genres: bookGenres }),
+    details: async () => ({ language: bookLanguage, primaryGenres: bookGenres }),
     shelfOverride,
     force: forceShelfOverride,
   });

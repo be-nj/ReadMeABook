@@ -19,7 +19,7 @@ const SHELVES = [
   shelf('de-lib', 'de', 'adult', 'de', '/m/books'),
   shelf('kids-lib', 'de', 'kids', 'de', '/m/kids'),
 ];
-const german = vi.fn(async () => ({ language: 'german', genres: [] as string[] }));
+const german = vi.fn(async () => ({ language: 'german', primaryGenres: [] as string[] }));
 const book = { asin: 'B0SHELF001', title: 'Buch', details: german };
 const EN = { ok: true, shelfMediaPath: '/m/books-english', shelfLibraryId: 'en-lib' };
 const DE = { ok: true, shelfMediaPath: '/m/books', shelfLibraryId: 'de-lib' };
@@ -59,7 +59,7 @@ describe('resolveShelfForSavedBook', () => {
   it('several shelves and none matching: the library has to be chosen', async () => {
     const choose = { ok: true, shelfMediaPath: null, shelfLibraryId: null, needsChoice: true };
     expect(await resolveShelfForSavedBook({ ...book, details: async () => { throw new Error('offline'); } })).toEqual(choose);
-    expect(await resolveShelfForSavedBook({ ...book, details: async () => ({ language: 'french', genres: [] }) })).toEqual(choose);
+    expect(await resolveShelfForSavedBook({ ...book, details: async () => ({ language: 'french', primaryGenres: [] }) })).toEqual(choose);
     getShelvesMock.mockResolvedValue([SHELVES[0], SHELVES[2]]); // German: only a younger shelf
     expect(await resolveShelfForSavedBook(book)).toEqual(choose);
   });

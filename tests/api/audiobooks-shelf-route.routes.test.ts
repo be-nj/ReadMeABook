@@ -41,7 +41,7 @@ describe('GET /api/audiobooks/[asin]/shelf-route', () => {
     auth.loggedIn = true;
     prismaMock.audiobook.findFirst.mockResolvedValue(null);
     getShelvesMock.mockResolvedValue(SHELVES);
-    getDetailsMock.mockResolvedValue({ language: 'German', genres: ['Roman'] });
+    getDetailsMock.mockResolvedValue({ language: 'German', primaryGenres: ['Literatur & Belletristik'] });
     // ABS library-name fetch: no server configured -> labels fall back to ids.
     getConfigMock.mockResolvedValue(null);
   });
@@ -75,7 +75,7 @@ describe('GET /api/audiobooks/[asin]/shelf-route', () => {
   });
 
   it('reports a reason and null resolved when no shelf matches the language', async () => {
-    getDetailsMock.mockResolvedValue({ language: 'French', genres: [] });
+    getDetailsMock.mockResolvedValue({ language: 'French', primaryGenres: [] });
     const data = await (await callRoute('B00TEST001')).json();
     expect(data.resolved).toBeNull();
     expect(data.reason).toBe('no-language-match');

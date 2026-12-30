@@ -22,7 +22,7 @@ export interface RequestShelfInput {
   title: string;
   /** From the looked-up book details; without a language no shelf is chosen automatically */
   language?: string | null;
-  genres?: string[] | null;
+  primaryGenres?: string[] | null;
   /** Explicit shelf (library id) from the request dialog; wins over automatic routing */
   shelfOverride?: string;
   /** Allow an override into a shelf for a younger audience; callers must verify the user is an admin */
@@ -43,10 +43,10 @@ const UNROUTED = { ok: true, shelfMediaPath: null, shelfLibraryId: null } as con
 export const SHELF_CHOICE_REQUIRED = 'No library matches this book\'s language and audience. Choose the library it goes to.';
 
 /** Why a chosen shelf is refused: too young for the book, or the book's audience is not known */
-function unsafeOverrideMessage(title: string, genres: string[] | null | undefined, bookAudience: string, shelfAudience: string): string {
-  const reason = genres && genres.length > 0
+function unsafeOverrideMessage(title: string, primaryGenres: string[] | null | undefined, bookAudience: string, shelfAudience: string): string {
+  const reason = primaryGenres && primaryGenres.length > 0
     ? `"${title}" looks like ${bookAudience === 'adult' ? 'an' : 'a'} ${bookAudience} title`
-    : `The audience of "${title}" is unknown (Audible could not be reached or lists no genres)`;
+    : `The audience of "${title}" is unknown (Audible could not be reached or lists no categories)`;
   return `${reason}; filing it into a ${shelfAudience} library is blocked. An admin can force this.`;
 }
 
@@ -65,12 +65,12 @@ export async function resolveRequestShelf(book: RequestShelfInput): Promise<Requ
   if (overridden) {
     // Never let a manual override file a book into a shelf for a younger audience than the book
     // itself (e.g. an adult title into a kids library) unless an admin explicitly forces it.
-    const bookAudience = guessAudience(book.genres);
+    const bookAudience = guessAudience(book.primaryGenres);
     if (isAudienceDowngrade(bookAudience, overridden.audience) && !book.force) {
       return {
         ok: false,
         reason: 'unsafe_audience_override',
-        message: unsafeOverrideMessage(book.title, book.genres, bookAudience, overridden.audience),
+        message: unsafeOverrideMessage(book.title, book.primaryGenres, bookAudience, overridden.audience),
       };
     }
     logger.info(`Shelf override for "${book.title}" -> library ${overridden.libraryId}${book.force ? ' (forced)' : ''}`);
@@ -80,7 +80,7 @@ export async function resolveRequestShelf(book: RequestShelfInput): Promise<Requ
     logger.warn(`Shelf override "${book.shelfOverride}" matched no configured shelf; falling back to auto-routing`);
   }
 
-  const route = selectShelf({ language: book.language, genres: book.genres }, shelves);
+  const route = selectShelf({ language: book.language, primaryGenres: book.primaryGenres }, shelves);
   if (!route.shelf) {
     // One shelf behaves like a single library: every book is accepted
     if (shelves.length === 1) return UNROUTED;
@@ -179,8 +179,8 @@ export interface SavedBookShelfInput extends Pick<RequestShelfInput, 'asin' | 't
   saved?: SavedShelf | null;
   /** The folder being imported (absolute, `/`-separated) */
   folderPath?: string;
-  /** Looks up the book's language and genres; called only when the routing needs them */
-  details: () => Promise<{ language?: string | null; genres?: string[] | null } | null>;
+  /** Looks up the book's language and top-level categories; called only when the routing needs them */
+  details: () => Promise<{ language?: string | null; primaryGenres?: string[] | null } | null>;
 }
 
 /**
@@ -214,5 +214,5 @@ export async function resolveShelfForSavedBook(book: SavedBookShelfInput): Promi
   } catch (error) {
     logger.warn(`Details lookup for shelf routing failed for ASIN ${book.asin}: ${error instanceof Error ? error.message : 'Unknown error'}`);
   }
-  return resolveRequestShelf({ ...book, language: details?.language, genres: details?.genres });
+  return resolveRequestShelf({ ...book, language: details?.language, primaryGenres: details?.primaryGenres });
 }

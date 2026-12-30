@@ -16,7 +16,7 @@ vi.mock('@/lib/middleware/auth', () => ({
 }));
 vi.mock('@/lib/services/job-queue.service', () => ({ getJobQueueService: () => jobQueueMock }));
 vi.mock('@/lib/services/config.service', () => ({ getConfigService: () => ({ getShelves, get: async () => null }) }));
-vi.mock('@/lib/services/request-book-details', () => ({ lookUpBookDetails: async () => ({ language: 'french', genres: [] }) }));
+vi.mock('@/lib/services/request-book-details', () => ({ lookUpBookDetails: async () => ({ language: 'french', primaryGenres: [] }) }));
 vi.mock('@/lib/services/release-gate', () => ({ shouldWaitForRelease: async () => false }));
 vi.mock('@/lib/services/discord/discord-runtime', () => ({ syncDiscordApprovalDecision: vi.fn() }));
 

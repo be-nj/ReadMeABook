@@ -82,7 +82,7 @@ describe('createRequestForUser — shelf routing', () => {
   });
 
   it('auto-routes a German book to the German shelf', async () => {
-    audibleServiceMock.getAudiobookDetails.mockResolvedValue({ language: 'German', genres: ['Roman'] });
+    audibleServiceMock.getAudiobookDetails.mockResolvedValue({ language: 'German', primaryGenres: ['Literatur & Belletristik'] });
     const { createRequestForUser } = await import('@/lib/services/request-creator.service');
     await createRequestForUser(USER, TEST_AUDIOBOOK, { bypassIgnore: true });
 
@@ -94,7 +94,7 @@ describe('createRequestForUser — shelf routing', () => {
   it('honours an explicit shelf override over automatic routing', async () => {
     // A German kids book auto-routes to kids-lib, but the user picks the German
     // adult shelf instead (an upward, allowed override).
-    audibleServiceMock.getAudiobookDetails.mockResolvedValue({ language: 'German', genres: ["Children's"] });
+    audibleServiceMock.getAudiobookDetails.mockResolvedValue({ language: 'German', primaryGenres: ["Children's Audiobooks"] });
     const { createRequestForUser } = await import('@/lib/services/request-creator.service');
     await createRequestForUser(USER, TEST_AUDIOBOOK, { bypassIgnore: true, shelfLibraryId: 'de-lib' });
 
@@ -104,7 +104,7 @@ describe('createRequestForUser — shelf routing', () => {
   });
 
   it('falls back to auto-routing when the override matches no shelf', async () => {
-    audibleServiceMock.getAudiobookDetails.mockResolvedValue({ language: 'German', genres: ['Roman'] });
+    audibleServiceMock.getAudiobookDetails.mockResolvedValue({ language: 'German', primaryGenres: ['Literatur & Belletristik'] });
     const { createRequestForUser } = await import('@/lib/services/request-creator.service');
     await createRequestForUser(USER, TEST_AUDIOBOOK, { bypassIgnore: true, shelfLibraryId: 'does-not-exist' });
 
@@ -113,7 +113,7 @@ describe('createRequestForUser — shelf routing', () => {
   });
 
   it('blocks an override that downgrades audience (adult book -> kids shelf)', async () => {
-    audibleServiceMock.getAudiobookDetails.mockResolvedValue({ language: 'German', genres: ['Roman'] });
+    audibleServiceMock.getAudiobookDetails.mockResolvedValue({ language: 'German', primaryGenres: ['Literatur & Belletristik'] });
     const { createRequestForUser } = await import('@/lib/services/request-creator.service');
     const result = await createRequestForUser(USER, TEST_AUDIOBOOK, { bypassIgnore: true, shelfLibraryId: 'kids-lib' });
 
@@ -123,7 +123,7 @@ describe('createRequestForUser — shelf routing', () => {
   });
 
   it('allows the downgrade override when forced (admin)', async () => {
-    audibleServiceMock.getAudiobookDetails.mockResolvedValue({ language: 'German', genres: ['Roman'] });
+    audibleServiceMock.getAudiobookDetails.mockResolvedValue({ language: 'German', primaryGenres: ['Literatur & Belletristik'] });
     const { createRequestForUser } = await import('@/lib/services/request-creator.service');
     const result = await createRequestForUser(USER, TEST_AUDIOBOOK, {
       bypassIgnore: true, shelfLibraryId: 'kids-lib', forceShelfOverride: true,
@@ -136,7 +136,7 @@ describe('createRequestForUser — shelf routing', () => {
   const createdStatus = () => prismaMock.request.create.mock.calls.at(-1)?.[0]?.data?.status;
 
   it('an auto-approved request waits for an admin when no shelf matches, and goes on when one is chosen', async () => {
-    audibleServiceMock.getAudiobookDetails.mockResolvedValue({ language: 'French', genres: [] });
+    audibleServiceMock.getAudiobookDetails.mockResolvedValue({ language: 'French', primaryGenres: [] });
     const { createRequestForUser } = await import('@/lib/services/request-creator.service');
     await createRequestForUser(USER, TEST_AUDIOBOOK, { bypassIgnore: true });
     expect(createdStatus()).toBe('awaiting_approval');
@@ -147,14 +147,14 @@ describe('createRequestForUser — shelf routing', () => {
 
   it('a single shelf takes every language, as before', async () => {
     getShelvesMock.mockResolvedValue([SHELVES[0]]);
-    audibleServiceMock.getAudiobookDetails.mockResolvedValue({ language: 'French', genres: [] });
+    audibleServiceMock.getAudiobookDetails.mockResolvedValue({ language: 'French', primaryGenres: [] });
     const { createRequestForUser } = await import('@/lib/services/request-creator.service');
     await createRequestForUser(USER, TEST_AUDIOBOOK, { bypassIgnore: true });
     expect(createdStatus()).toBe('pending');
   });
 
   it('leaves shelf fields unset when no shelf matches the language', async () => {
-    audibleServiceMock.getAudiobookDetails.mockResolvedValue({ language: 'French', genres: [] });
+    audibleServiceMock.getAudiobookDetails.mockResolvedValue({ language: 'French', primaryGenres: [] });
     const { createRequestForUser } = await import('@/lib/services/request-creator.service');
     await createRequestForUser(USER, TEST_AUDIOBOOK, { bypassIgnore: true });
 

@@ -51,7 +51,7 @@ const SHELVES = [
   { libraryId: 'de-lib', language: 'de', audience: 'adult', region: 'de', regions: ['de'], mediaPath: '/m/de', isPrimary: false },
   { libraryId: 'kids-lib', language: 'de', audience: 'kids', region: 'de', regions: ['de'], mediaPath: '/m/kids', isPrimary: false },
 ];
-const book = (language: string) => ({ asin: ASIN, title: 'Book', author: 'Author', language, genres: [], releaseDate: '2007-05-29', series: 'Series' });
+const book = (language: string) => ({ asin: ASIN, title: 'Book', author: 'Author', language, primaryGenres: [], releaseDate: '2007-05-29', series: 'Series' });
 const rows = new Map<string, Record<string, unknown>>();
 const post = (path: string, body: unknown) =>
   new NextRequest(`http://localhost${path}`, { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json' } });

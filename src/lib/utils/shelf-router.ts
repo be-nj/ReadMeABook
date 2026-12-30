@@ -44,7 +44,8 @@ function shelfLanguage(shelf: Shelf): string {
 
 export interface RoutableBook {
   language?: string | null;
-  genres?: string[] | null;
+  /** Top-level Audible categories (AudibleAudiobook.primaryGenres), never the sub-categories */
+  primaryGenres?: string[] | null;
 }
 
 /**
@@ -53,7 +54,8 @@ export interface RoutableBook {
  */
 export function normalizeLanguage(raw?: string | null): string {
   if (!raw) return '';
-  const v = raw.trim().toLowerCase();
+  // 'de-DE', 'en_US': the region part does not matter
+  const v = raw.trim().toLowerCase().split(/[-_]/)[0].trim();
   if (!v) return '';
   if (v === 'en' || v.startsWith('eng')) return 'en';
   if (v === 'de' || v.startsWith('deu') || v.startsWith('ger')) return 'de';
@@ -65,20 +67,35 @@ export function normalizeLanguage(raw?: string | null): string {
   return '';
 }
 
-const KIDS_PATTERNS = ['children', "children's", 'kids', 'kinder', 'juvenile', 'picture book'];
-const TEEN_PATTERNS = ['young adult', 'teen', 'jugend'];
+/**
+ * Audible's top-level categories for young listeners, per store language (public category lists of the
+ * stores). Only these names count: sub-categories such as "Children's Health" or "Eltern & erwachsene
+ * Kinder" hold adult books about children.
+ */
+const YOUNG_CATEGORIES: Record<string, ShelfAudience> = {
+  "children's audiobooks": 'kids',
+  'kinder-hörbücher': 'kids',
+  'jeunesse': 'kids',
+  'audiolibros infantiles': 'kids',
+  'audiolibri per bambini': 'kids',
+  'teen & young adult': 'teen',
+  'jugendliche & heranwachsende': 'teen',
+  'adolescents et jeunes adultes': 'teen',
+  'adolescentes': 'teen',
+  'adolescenti e ragazzi': 'teen',
+};
+
+const categoryKey = (name: string) => name.normalize('NFC').replace(/[\u2018\u2019]/g, "'").replace(/\s+/g, ' ').trim().toLowerCase();
 
 /**
- * Best-guess audience tier from genres. Conservative: only returns a younger
- * tier on a clear signal, otherwise 'adult' — mis-guessing older is safe (the
- * never-younger rule + the request-dialog override catch the rest).
+ * Audience tier from a book's top-level Audible categories. The oldest tier wins when they disagree,
+ * and anything unknown is 'adult': mis-guessing older is safe (the never-younger rule and the
+ * request-dialog override catch the rest).
  */
-export function guessAudience(genres?: string[] | null): ShelfAudience {
-  const hay = (genres || []).join(' | ').toLowerCase();
-  if (!hay) return 'adult';
-  if (TEEN_PATTERNS.some((p) => hay.includes(p))) return 'teen';
-  if (KIDS_PATTERNS.some((p) => hay.includes(p))) return 'kids';
-  return 'adult';
+export function guessAudience(primaryGenres?: string[] | null): ShelfAudience {
+  const tiers = (primaryGenres || []).map((name) => YOUNG_CATEGORIES[categoryKey(name)] ?? 'adult');
+  if (tiers.length === 0) return 'adult';
+  return tiers.reduce((oldest, tier) => (AUDIENCE_ORDER[tier] > AUDIENCE_ORDER[oldest] ? tier : oldest));
 }
 
 export interface ShelfRouteResult {
@@ -96,7 +113,7 @@ export interface ShelfRouteResult {
  */
 export function selectShelf(book: RoutableBook, shelves: Shelf[]): ShelfRouteResult {
   const language = normalizeLanguage(book.language);
-  const audience = guessAudience(book.genres);
+  const audience = guessAudience(book.primaryGenres);
 
   const langShelves = shelves.filter((s) => {
     const shelfLang = shelfLanguage(s);

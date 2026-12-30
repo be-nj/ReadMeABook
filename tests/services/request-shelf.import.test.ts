@@ -67,7 +67,7 @@ describe('importShelfOf', () => {
 });
 
 describe('resolveShelfForSavedBook', () => {
-  const details = async () => ({ language: 'english', genres: [] });
+  const details = async () => ({ language: 'english', primaryGenres: [] });
 
   it('routes a book again whose saved shelf is no longer configured', async () => {
     const saved = { shelfLibraryId: 'gone', shelfMediaPath: '/m/gone' };

@@ -26,7 +26,7 @@ const request = (over: object = {}, book: object = {}) => ({
 beforeEach(() => {
   vi.clearAllMocks();
   getShelves.mockResolvedValue(SHELVES);
-  lookUp.mockResolvedValue({ language: 'french', genres: [] });
+  lookUp.mockResolvedValue({ language: 'french', primaryGenres: [] });
 });
 
 describe('awaitsShelfChoice', () => {
@@ -56,7 +56,7 @@ describe('resolveApprovalShelf', () => {
   });
 
   it('takes the matching library when the lookup works this time', async () => {
-    lookUp.mockResolvedValue({ language: 'english', genres: [] });
+    lookUp.mockResolvedValue({ language: 'english', primaryGenres: [] });
     const result = await resolveApprovalShelf(request(), {});
     if (!result.ok) throw new Error('refused');
     await result.save();

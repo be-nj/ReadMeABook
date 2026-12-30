@@ -63,7 +63,11 @@ cells form a sparse matrix.
 - **Region set helpers:** `src/lib/utils/shelf-regions.ts`; shelf list for
   the UI: `GET /api/shelves` (`src/lib/services/shelf-labels.ts`).
 - **Routing** of a request: auto-*suggest* from `language` (reliable) +
-  audience-from-genres (best-guess); always overridable in the request dialog.
+  audience (best-guess); always overridable in the request dialog.
+  Audience comes from Audible's **top-level categories** only (`primaryGenres`,
+  exact names per store language in `shelf-router.ts`): sub-categories such as
+  "Children's Health" hold adult books about children. Top-level categories that
+  disagree take the oldest tier; an unknown name counts as adult.
   Audience falls back **upward** to the next more-adult tier when its exact tier
   has no Shelf (never younger — the safe direction); Language has **no**
   fallback.
@@ -73,7 +77,7 @@ cells form a sparse matrix.
   `awaiting_approval`, also for auto-approved users, until an admin approves it
   with a library ([request-approval.md](../admin-features/request-approval.md)).
   Bulk Import refuses the row, Manual Import asks. One Shelf: every book goes there.
-- **Audience unknown** (Audible unreachable or no genres): a kids or teen Shelf
+- **Audience unknown** (Audible unreachable or no categories): a kids or teen Shelf
   needs an admin's Force; the message says the audience is unknown.
 - **Shelf removed while a request is open:** the import stops with
   `Library not set up any more: …` instead of filing into the old folder

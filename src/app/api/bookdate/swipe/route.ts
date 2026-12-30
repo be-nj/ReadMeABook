@@ -118,10 +118,10 @@ async function handler(req: AuthenticatedRequest) {
         let series: string | undefined;
         let seriesPart: string | undefined;
         let releaseDate: Date | null = null;
-        let routing: { language?: string; genres?: string[] } | null = null;
+        let routing: { language?: string; primaryGenres?: string[] } | null = null;
         try {
           const audnexusData = await lookUpBookDetails(recommendation.audnexusAsin);
-          if (audnexusData) routing = { language: audnexusData.language, genres: audnexusData.genres };
+          if (audnexusData) routing = { language: audnexusData.language, primaryGenres: audnexusData.primaryGenres };
 
           if (audnexusData?.releaseDate) {
             try {

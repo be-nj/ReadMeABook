@@ -23,6 +23,8 @@ describe('shelf-router', () => {
       ['Deutsch', 'de'],
       ['German', 'de'],
       ['de', 'de'],
+      ['de-DE', 'de'],
+      ['en_US', 'en'],
       ['Español', 'es'],
       ['français', 'fr'],
       ['', ''],
@@ -38,11 +40,41 @@ describe('shelf-router', () => {
       expect(guessAudience(["Children's Audiobooks"])).toBe('kids');
     });
     it('detects teen from young adult', () => {
-      expect(guessAudience(['Young Adult', 'Fantasy'])).toBe('teen');
+      expect(guessAudience(['Teen & Young Adult'])).toBe('teen');
     });
     it('defaults to adult for other genres', () => {
       expect(guessAudience(['Thriller'])).toBe('adult');
     });
+    // Audible's own category names; the first name of each list is the top-level category
+    it.each([
+      ['Kinder-Hörbücher', 'kids'],
+      ['Jugendliche & Heranwachsende', 'teen'],
+      ['Teen & Young Adult', 'teen'],
+      ['Jeunesse', 'kids'],
+      ['Adolescents et jeunes adultes', 'teen'],
+      ['Audiolibros infantiles', 'kids'],
+      ['Adolescentes', 'teen'],
+      ['Audiolibri per bambini', 'kids'],
+      ['Adolescenti e Ragazzi', 'teen'],
+      ['Children\u2019s  Audiobooks', 'kids'],
+      ['Kinder-Ho\u0308rbu\u0308cher', 'kids'],
+    ])('knows the top-level category %s', (name, tier) => {
+      expect(guessAudience([name])).toBe(tier);
+    });
+
+    it.each([
+      'Eltern & erwachsene Kinder', 'Kinder im Schulalter', 'Säuglinge & Kleinkinder', 'Gesundheit von Kindern',
+      'Kinderforschung', "Children's Health", "Children's Studies", 'Parents & Adult Children', 'Teenagers',
+      'Beziehungen, Elternschaft & persönliche Entwicklung', 'Relationships, Parenting & Personal Development',
+    ])('a book about children is no children\'s book: %s', (name) => {
+      expect(guessAudience([name])).toBe('adult');
+    });
+
+    it('takes the oldest tier when the top-level categories disagree', () => {
+      expect(guessAudience(["Children's Audiobooks", 'Teen & Young Adult'])).toBe('teen');
+      expect(guessAudience(["Children's Audiobooks", 'Science Fiction & Fantasy'])).toBe('adult');
+    });
+
     it('defaults to adult when no genres', () => {
       expect(guessAudience([])).toBe('adult');
       expect(guessAudience(null)).toBe('adult');
@@ -55,32 +87,32 @@ describe('shelf-router', () => {
     const enAdult = shelf('en', 'en', 'adult', true);
 
     it('routes to the exact language + audience shelf', () => {
-      const r = selectShelf({ language: 'Deutsch', genres: ['Roman'] }, [deAdult, deKids, enAdult]);
+      const r = selectShelf({ language: 'Deutsch', primaryGenres: ['Literatur & Belletristik'] }, [deAdult, deKids, enAdult]);
       expect(r.shelf).toBe(deAdult);
       expect(r.language).toBe('de');
       expect(r.audience).toBe('adult');
     });
 
     it('routes a kids book to the kids shelf of its language', () => {
-      const r = selectShelf({ language: 'de', genres: ["Children's"] }, [deAdult, deKids, enAdult]);
+      const r = selectShelf({ language: 'de', primaryGenres: ["Children's Audiobooks"] }, [deAdult, deKids, enAdult]);
       expect(r.shelf).toBe(deKids);
     });
 
     it('falls back upward when the exact audience tier has no shelf', () => {
       // kids book, but only a de/adult shelf exists -> de/adult (never younger)
-      const r = selectShelf({ language: 'de', genres: ["Children's"] }, [deAdult, enAdult]);
+      const r = selectShelf({ language: 'de', primaryGenres: ["Children's Audiobooks"] }, [deAdult, enAdult]);
       expect(r.shelf).toBe(deAdult);
     });
 
     it('returns null (manual) when only a younger shelf exists for the language', () => {
       // adult book, only a de/kids shelf -> unsafe to place -> null
-      const r = selectShelf({ language: 'de', genres: ['Roman'] }, [deKids]);
+      const r = selectShelf({ language: 'de', primaryGenres: ['Literatur & Belletristik'] }, [deKids]);
       expect(r.shelf).toBeNull();
       expect(r.reason).toBe('no-safe-audience');
     });
 
     it('returns null (manual) when the language has no shelf', () => {
-      const r = selectShelf({ language: 'fr', genres: [] }, [deAdult, enAdult]);
+      const r = selectShelf({ language: 'fr', primaryGenres: [] }, [deAdult, enAdult]);
       expect(r.shelf).toBeNull();
       expect(r.reason).toBe('no-language-match');
     });
@@ -88,7 +120,7 @@ describe('shelf-router', () => {
     it('prefers the primary shelf among equal candidates', () => {
       const a = shelf('a', 'en', 'adult');
       const b = shelf('b', 'en', 'adult', true);
-      const r = selectShelf({ language: 'en', genres: [] }, [a, b]);
+      const r = selectShelf({ language: 'en', primaryGenres: [] }, [a, b]);
       expect(r.shelf).toBe(b);
     });
   });
@@ -121,7 +153,7 @@ describe('shelf-router', () => {
       const deAdult = regionShelf('de-lib', 'de', 'adult');
       const enPrimary = regionShelf('en-lib', 'us', 'adult', true);
       const kids = regionShelf('kids-lib', 'de', 'kids');
-      const r = selectShelf({ language: 'German', genres: ['Roman'] }, [enPrimary, deAdult, kids]);
+      const r = selectShelf({ language: 'German', primaryGenres: ['Literatur & Belletristik'] }, [enPrimary, deAdult, kids]);
       expect(r.shelf).toBe(deAdult);
       expect(r.shelf?.mediaPath).toBe('/data/de-lib');
     });
@@ -129,16 +161,16 @@ describe('shelf-router', () => {
     it('routes an English book to the us-region primary shelf', () => {
       const deAdult = regionShelf('de-lib', 'de', 'adult');
       const enPrimary = regionShelf('en-lib', 'us', 'adult', true);
-      const r = selectShelf({ language: 'en', genres: [] }, [deAdult, enPrimary]);
+      const r = selectShelf({ language: 'en', primaryGenres: [] }, [deAdult, enPrimary]);
       expect(r.shelf).toBe(enPrimary);
     });
 
     it('prefers an explicit language over the region-derived one', () => {
       // Explicit language 'en' on a 'de'-region shelf wins (explicit beats derived).
       const weird: Shelf = { libraryId: 'x', language: 'en', audience: 'adult', region: 'de', mediaPath: '/data/x', isPrimary: true };
-      const r = selectShelf({ language: 'en', genres: [] }, [weird]);
+      const r = selectShelf({ language: 'en', primaryGenres: [] }, [weird]);
       expect(r.shelf).toBe(weird);
-      const r2 = selectShelf({ language: 'de', genres: [] }, [weird]);
+      const r2 = selectShelf({ language: 'de', primaryGenres: [] }, [weird]);
       expect(r2.shelf).toBeNull(); // explicit 'en' shelf does not match a German book
     });
   });

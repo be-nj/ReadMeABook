@@ -45,7 +45,7 @@ export async function GET(
         return NextResponse.json({ shelves: [], resolved: null, reason: null, language: '', audience: 'adult' });
       }
 
-      // Derive the book's language/genres from Audnexus (same source the request
+      // Derive the book's language/categories from Audnexus (same source the request
       // creator uses), then run the pure router.
       const lookUp = async () => {
         try {
@@ -62,7 +62,7 @@ export async function GET(
         prisma.audiobook.findFirst({ where: { audibleAsin: asin }, select: { shelfMediaPath: true, shelfLibraryId: true } }),
       ]);
 
-      const route = selectShelf({ language: details?.language, genres: details?.genres }, shelves);
+      const route = selectShelf({ language: details?.language, primaryGenres: details?.primaryGenres }, shelves);
       const saved = configuredShelfOf(book, shelves);
       const resolved = saved ?? route.shelf;
 

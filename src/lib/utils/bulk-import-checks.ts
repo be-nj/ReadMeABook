@@ -99,8 +99,8 @@ export interface ResolvedBook {
   audiobookId?: string;
   /** The shelf saved on the existing row */
   savedShelf?: { shelfMediaPath: string | null; shelfLibraryId: string | null };
-  /** Language and genres (shelf routing), when a live lookup ran */
-  routing?: { language?: string; genres?: string[] };
+  /** Language and top-level categories (shelf routing), when a live lookup ran */
+  routing?: { language?: string; primaryGenres?: string[] };
   /** Set when there is no audiobooks row yet: the import creates it from this. */
   newRecord?: NewAudiobookData;
 }
@@ -137,7 +137,7 @@ export async function resolveBookByAsin(asin: string, { fillSeries = true }: { f
   if (!live) return null;
   return {
     match: { asin, title: live.title, author: live.author, narrator: live.narrator, coverArtUrl: live.coverArtUrl, durationMinutes: live.durationMinutes },
-    routing: { language: live.language, genres: live.genres },
+    routing: { language: live.language, primaryGenres: live.primaryGenres },
     newRecord: {
       audibleAsin: asin, title: live.title, author: live.author, coverArtUrl: live.coverArtUrl, narrator: live.narrator,
       series: live.series, seriesPart: live.seriesPart, seriesAsin: live.seriesAsin,
