@@ -68,8 +68,9 @@ describe('approving a request no library matches', () => {
   });
 });
 
-it('the pending list marks only the requests that need a library', async () => {
+it('the pending list marks the requests that need a library and names the target of the others', async () => {
   prismaMock.request.findMany.mockResolvedValue([row('req-1', null), row('req-2', 'en-lib')]);
   const { requests } = await (await GET({} as never)).json();
   expect(requests.map((r: { needsShelf?: boolean }) => r.needsShelf)).toEqual([true, undefined]);
+  expect(requests.map((r: { targetShelfId?: string }) => r.targetShelfId)).toEqual([undefined, 'en-lib']);
 });

@@ -41,6 +41,7 @@ interface PendingApprovalRequest {
   explicit?: boolean;
   accessRequest?: boolean; // book already in the library: no Search (no release to pick)
   needsShelf?: boolean; // no library matches the book: the admin picks one
+  targetShelfId?: string; // the library it goes to (several libraries set up)
   selectedTorrent: SelectedTorrentData | null;
   audiobook: {
     title: string;
@@ -340,9 +341,10 @@ function PendingApprovalSection({ requests }: { requests: PendingApprovalRequest
                 </div>
               )}
 
-              {request.needsShelf && (
+              {(request.needsShelf || request.targetShelfId) && (
                 <ApprovalShelfPicker
                   title={request.audiobook.title}
+                  target={request.targetShelfId}
                   value={shelfSelections[request.id]}
                   disabled={isLoading}
                   onChange={(selection) => selectShelf(request.id, selection)}

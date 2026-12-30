@@ -219,6 +219,40 @@ describe('AdminDashboard', () => {
     expect(await approve()).toEqual({ action: 'approve', shelfLibraryId: 'kids-lib', forceShelfOverride: true });
   });
 
+  it('a request waiting for approval shows its library, which is sent only when it was changed', async () => {
+    swrState.set('/api/admin/metrics', {
+      data: { totalRequests: 1, activeDownloads: 0, completedLast30Days: 0, failedLast30Days: 0, totalUsers: 1, systemHealth: { status: 'healthy', issues: [] } },
+    });
+    swrState.set('/api/admin/downloads/active', { data: { downloads: [] } });
+    swrState.set('/api/admin/requests?page=1&pageSize=25&search=&status=all&type=all&userId=&sortBy=createdAt&sortOrder=desc', {
+      data: { requests: [], total: 0, page: 1, pageSize: 25, totalPages: 0 },
+    });
+    swrState.set('/api/admin/users', { data: { users: [] } });
+    swrState.set('/api/admin/settings', { data: { ebook: { enabled: false } } });
+    swrState.set('/api/shelves', { data: { shelves: [{ libraryId: 'en-lib', label: 'English' }, { libraryId: 'kids-lib', label: 'Kids' }] } });
+    swrState.set('/api/admin/requests/pending-approval', {
+      data: { requests: [{
+        id: 'pending-1', createdAt: new Date().toISOString(), targetShelfId: 'kids-lib',
+        audiobook: { title: 'A Guide', author: 'Author', coverArtUrl: null }, user: { id: 'u1', plexUsername: 'User', avatarUrl: null },
+      }] },
+    });
+    render(<AdminDashboard />);
+    const approve = async () => {
+      fetchJSONMock.mockResolvedValueOnce({ success: true });
+      const before = fetchJSONMock.mock.calls.length;
+      fireEvent.click(await screen.findByRole('button', { name: 'Approve' }));
+      await waitFor(() => expect(fetchJSONMock.mock.calls.length).toBe(before + 1));
+      return JSON.parse(fetchJSONMock.mock.calls[before][1].body);
+    };
+
+    const picker = await screen.findByLabelText('Library for A Guide');
+    expect(picker).toHaveValue('kids-lib');
+    expect(screen.getByTestId('approval-shelf')).toHaveTextContent('Goes to');
+    expect(await approve()).toEqual({ action: 'approve' });
+    fireEvent.change(picker, { target: { value: 'en-lib' } });
+    expect(await approve()).toEqual({ action: 'approve', shelfLibraryId: 'en-lib' });
+  });
+
   it('shows an error message when dashboard data fails to load', async () => {
     swrState.set('/api/admin/metrics', { error: new Error('Metrics unavailable') });
 

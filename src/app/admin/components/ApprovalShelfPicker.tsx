@@ -2,7 +2,7 @@
  * Component: Approval Library Picker (dashboard "Requests Awaiting Approval")
  * Documentation: documentation/admin-features/request-approval.md
  *
- * Shown on a request no library matches: the admin picks the library the book goes to.
+ * The library the book of a request goes to, to check and change; required while no library matches it.
  */
 
 'use client';
@@ -20,25 +20,28 @@ export interface ApprovalShelfSelection {
 interface ApprovalShelfPickerProps {
   /** The request's title, for the select's accessible name */
   title: string;
+  /** The library the request goes to without a change; undefined when none matches */
+  target?: string;
   value: ApprovalShelfSelection | undefined;
   disabled: boolean;
   onChange: (value: ApprovalShelfSelection) => void;
 }
 
-export function ApprovalShelfPicker({ title, value, disabled, onChange }: ApprovalShelfPickerProps) {
+export function ApprovalShelfPicker({ title, target, value, disabled, onChange }: ApprovalShelfPickerProps) {
   const { shelves } = useShelves();
   return (
     <div data-testid="approval-shelf" className="mx-4 mb-3">
       <label className="block text-xs font-medium text-gray-600 dark:text-gray-400">
-        No library matches this book. File it into
+        {target ? 'Goes to' : 'No library matches this book. File it into'}
         <select
           aria-label={`Library for ${title}`}
-          value={value?.shelfLibraryId ?? ''}
+          value={value?.shelfLibraryId ?? target ?? ''}
           disabled={disabled}
           onChange={(e) => onChange({ shelfLibraryId: e.target.value })}
           className="mt-1 w-full px-3 py-2 text-sm border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
         >
-          <option value="">Select a library…</option>
+          {!target && <option value="">Select a library…</option>}
+          {target && !shelves.some((s) => s.libraryId === target) && <option value={target}>{target}</option>}
           {shelves.map((s) => (
             <option key={s.libraryId} value={s.libraryId}>{s.label}</option>
           ))}

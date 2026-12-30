@@ -2,7 +2,7 @@
  * Component: Request Approval Library (the shelf of an approved audiobook request)
  * Documentation: documentation/admin-features/request-approval.md
  *
- * With several shelves, a request no shelf matches waits in awaiting_approval (request-shelf.ts:
+ * The admin sees the library each request goes to and can change it. With several shelves, a request no shelf matches waits in awaiting_approval (request-shelf.ts:
  * needsChoice). Approving it takes the library the admin chose; without one the automatic match runs
  * once more (the lookup may have failed before) and, if there is still none, nothing is approved.
  */
@@ -13,7 +13,7 @@ import { lookUpBookDetails } from '@/lib/services/request-book-details';
 import { configuredShelfOf, resolveShelfForSavedBook, SHELF_CHOICE_REQUIRED, shelfColumns, type SavedShelf } from '@/lib/services/request-shelf';
 
 export interface ApprovalShelfChoice {
-  /** Library id the admin picked for a request that waits for one */
+  /** Library id the admin picked on the card */
   shelfLibraryId?: string;
   /** The admin confirmed a library for a younger audience than the book */
   forceShelfOverride?: boolean;
@@ -38,14 +38,24 @@ export function awaitsShelfChoice(request: ShelfCandidate, shelves: Shelf[]): bo
     && !configuredShelfOf(request.audiobook, shelves);
 }
 
+/** The library an approved audiobook goes to, for the card; undefined with one library or none, or while none is saved */
+export function approvalTarget(request: ShelfCandidate, shelves: Shelf[]): string | undefined {
+  if (shelves.length < 2 || request.type !== 'audiobook' || request.accessRequest === true) return undefined;
+  return configuredShelfOf(request.audiobook, shelves)?.libraryId;
+}
+
 const NOTHING_TO_SAVE: ApprovalShelf = { ok: true, save: async () => {} };
 
 export async function resolveApprovalShelf(
   request: ShelfCandidate & { audiobook: SavedShelf & { id: string; title: string; audibleAsin: string | null } },
   choice: ApprovalShelfChoice
 ): Promise<ApprovalShelf> {
+  const shelves = await getConfigService().getShelves();
+  const changed = choice.shelfLibraryId !== undefined && shelves.length > 1 && request.type === 'audiobook'
+    && shelves.some((s) => s.libraryId === choice.shelfLibraryId)
+    && configuredShelfOf(request.audiobook, shelves)?.libraryId !== choice.shelfLibraryId;
   // An access request reaches this only after its book left the library: it is approved like any other
-  if (!awaitsShelfChoice({ ...request, accessRequest: false }, await getConfigService().getShelves())) return NOTHING_TO_SAVE;
+  if (!changed && !awaitsShelfChoice({ ...request, accessRequest: false }, shelves)) return NOTHING_TO_SAVE;
   const { id, title, audibleAsin } = request.audiobook;
   const shelf = await resolveShelfForSavedBook({
     asin: audibleAsin ?? '',

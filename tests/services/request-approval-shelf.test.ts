@@ -68,8 +68,17 @@ describe('resolveApprovalShelf', () => {
     expect(await resolveApprovalShelf(request(), { shelfLibraryId: 'kids-lib', forceShelfOverride: true })).toMatchObject({ ok: true });
   });
 
-  it('leaves a book with a library alone, without a lookup', async () => {
-    const result = await resolveApprovalShelf(request({}, { shelfLibraryId: 'en-lib' }), { shelfLibraryId: 'kids-lib' });
+  it('changes the library of a book that has one, with the same audience check', async () => {
+    const saved = request({}, { shelfLibraryId: 'kids-lib' });
+    const result = await resolveApprovalShelf(saved, { shelfLibraryId: 'en-lib' });
+    if (!result.ok) throw new Error('refused');
+    await result.save();
+    expect(prismaMock.audiobook.update).toHaveBeenCalledWith({ where: { id: 'ab-1' }, data: { shelfLibraryId: 'en-lib', shelfMediaPath: '/m/en-lib' } });
+    expect(await resolveApprovalShelf(request({}, { shelfLibraryId: 'en-lib' }), { shelfLibraryId: 'kids-lib' })).toMatchObject({ ok: false, code: 'unsafe_shelf' });
+  });
+
+  it.each([[{}], [{ shelfLibraryId: 'en-lib' }], [{ shelfLibraryId: 'gone' }]])('leaves the saved library alone without a change (%j), without a lookup', async (choice) => {
+    const result = await resolveApprovalShelf(request({}, { shelfLibraryId: 'en-lib' }), choice);
     if (!result.ok) throw new Error('refused');
     await result.save();
     expect(lookUp).not.toHaveBeenCalled();
