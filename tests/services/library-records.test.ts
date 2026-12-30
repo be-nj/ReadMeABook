@@ -30,3 +30,30 @@ describe('ownLibraryRecords', () => {
     expect(await ownLibraryRecords({ audibleAsin: null })).toBeNull();
   });
 });
+
+describe('deleteLibraryRecords by title and author', () => {
+  const rows = [
+    { id: 'row-de', title: 'Same Title', author: 'Author', plexLibraryId: 'de-lib' },
+    { id: 'row-en', title: 'Same Title', author: 'Author', plexLibraryId: 'en-lib' },
+  ];
+  const book = { title: 'Same Title', author: 'Author', audibleAsin: null };
+  const deleted = () => prismaMock.plexLibrary.delete.mock.calls.map(([{ where }]: [{ where: { id: string } }]) => where.id);
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    prismaMock.plexLibrary.findMany.mockImplementation(async ({ where }: { where: { plexLibraryId?: string } }) =>
+      rows.filter((row) => !where.plexLibraryId || row.plexLibraryId === where.plexLibraryId));
+  });
+
+  it('keeps the record of an equally named book in another library', async () => {
+    const { deleteLibraryRecords } = await import('@/lib/services/request-delete-files');
+    await deleteLibraryRecords({ ...book, shelfLibraryId: 'de-lib' });
+    expect(deleted()).toEqual(['row-de']);
+  });
+
+  it('without a saved library goes by title and author alone', async () => {
+    const { deleteLibraryRecords } = await import('@/lib/services/request-delete-files');
+    await deleteLibraryRecords(book);
+    expect(deleted()).toEqual(['row-de', 'row-en']);
+  });
+});

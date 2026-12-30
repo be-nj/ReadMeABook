@@ -326,10 +326,11 @@ export async function deleteBackendItem(
 
 /**
  * Delete the book's plex_library records so it shows as not available
- * (ASIN match first, as the availability check does; then exact title/author). A copy in
- * another shelf's library keeps its record (ownLibraryRecords).
+ * (ASIN match first, as the availability check does; then exact title/author, only in the
+ * library the book was filed into). A copy in another shelf's library keeps its record
+ * (ownLibraryRecords).
  */
-export async function deleteLibraryRecords(book: { title: string; author: string; audibleAsin: string | null; absItemId?: string | null }): Promise<void> {
+export async function deleteLibraryRecords(book: { title: string; author: string; audibleAsin: string | null; absItemId?: string | null; shelfLibraryId?: string | null }): Promise<void> {
   try {
     let deletedCount = 0;
     const records = await ownLibraryRecords(book);
@@ -345,6 +346,7 @@ export async function deleteLibraryRecords(book: { title: string; author: string
         where: {
           title: { equals: book.title, mode: 'insensitive' },
           author: { equals: book.author, mode: 'insensitive' },
+          ...(book.shelfLibraryId ? { plexLibraryId: book.shelfLibraryId } : {}),
         },
       });
       await Promise.all(records.map((record) => prisma.plexLibrary.delete({ where: { id: record.id } })));
