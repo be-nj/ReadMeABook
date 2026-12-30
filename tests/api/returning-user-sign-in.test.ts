@@ -87,10 +87,11 @@ async function switchProfile() {
 async function oidcCallback(sub: string, claims: Record<string, unknown> = {}) {
   oidcClient.callback.mockResolvedValue({ access_token: 'idp-token' });
   oidcClient.userinfo.mockResolvedValue({ sub, preferred_username: 'olive', email: 'olive@example.com', ...claims });
-  const { OIDCAuthProvider } = await import('@/lib/services/auth/OIDCAuthProvider');
-  await new OIDCAuthProvider().initiateLogin();
+  const { GET: startLogin } = await import('@/app/api/auth/oidc/login/route');
+  const login = await startLogin(new NextRequest('http://localhost:3030/api/auth/oidc/login', { headers: { host: 'localhost:3030' } }));
+  const cookie = login.cookies.getAll().map(({ name, value }) => `${name}=${value}`).join('; ');
   const { GET } = await import('@/app/api/auth/oidc/callback/route');
-  const response = await GET(new NextRequest('http://localhost/api/auth/oidc/callback?code=c&state=state-1'));
+  const response = await GET(new NextRequest('http://localhost/api/auth/oidc/callback?code=c&state=state-1', { headers: { cookie } }));
   return { status: response.status, location: response.headers.get('location'), html: await response.text() };
 }
 
