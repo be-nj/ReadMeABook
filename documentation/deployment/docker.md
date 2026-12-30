@@ -79,7 +79,9 @@ docker compose up -d --build
 **Backup DB:**
 ```bash
 docker compose exec postgres pg_dump -U readmeabook readmeabook > backup.sql
-docker compose exec -T postgres psql -U readmeabook readmeabook < backup.sql
+# Restore only into an EMPTY database, else psql skips most of the dump and still exits 0.
+# Steps and what else to save (config/.secrets): unified.md "Backup/Restore"
+docker compose exec -T postgres psql -U readmeabook -v ON_ERROR_STOP=1 --single-transaction <empty database> < backup.sql
 ```
 
 ## Fixed Issues ✅

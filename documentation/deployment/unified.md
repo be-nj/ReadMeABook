@@ -620,18 +620,45 @@ environment:
 
 ## Backup/Restore
 
+- **Save both:** the database dump **and** the `config` directory. `config/.secrets` holds `CONFIG_ENCRYPTION_KEY`; without it saved credentials (indexers, download clients, Audiobookshelf/Plex, local passwords) cannot be read
+- Redis can be left out: jobs queued at the time are lost, retry open requests by hand
+- Internal PostgreSQL only; for an external `DATABASE_URL` use that server's own tools, with the same rule (restore into an empty database)
+
 **Backup:**
 ```bash
 docker exec readmeabook-unified \
   su - postgres -c "pg_dump -h 127.0.0.1 -U readmeabook readmeabook" \
   > backup.sql
+tail -n 5 backup.sql   # must contain "PostgreSQL database dump complete"
+cp -a ./config ./config-backup
 ```
 
-**Restore:**
+**Restore** (container running, same or newer image than the backup). Never into the live database: its tables exist already, so `psql` skips most of the dump and still exits 0.
 ```bash
-cat backup.sql | docker exec -i readmeabook-unified \
-  su - postgres -c "psql -h 127.0.0.1 -U readmeabook readmeabook"
+# New server only: put the saved config directory in place BEFORE the first start.
+# Already started without it: stop the container, replace ./config, start again.
+
+# 1. Into a new, empty database. Any error ends it with a non-zero exit and changes nothing.
+docker exec readmeabook-unified \
+  su - postgres -c "psql -h 127.0.0.1 -c 'CREATE DATABASE readmeabook_restore OWNER readmeabook'"
+docker exec -i readmeabook-unified \
+  su - postgres -c "psql -h 127.0.0.1 -U readmeabook -q -v ON_ERROR_STOP=1 --single-transaction readmeabook_restore" \
+  < backup.sql && echo RESTORED
+
+# 2. Only after RESTORED: swap the databases, then restart at once (applies the image's schema)
+docker exec -i readmeabook-unified su - postgres -c "psql -h 127.0.0.1 -v ON_ERROR_STOP=1" <<'SQL'
+ALTER DATABASE readmeabook ALLOW_CONNECTIONS false;
+SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE datname = 'readmeabook';
+ALTER DATABASE readmeabook RENAME TO readmeabook_before_restore;
+ALTER DATABASE readmeabook_restore RENAME TO readmeabook;
+SQL
+docker restart readmeabook-unified
+
+# 3. Check requests and settings in the app, then drop the old data
+docker exec readmeabook-unified \
+  su - postgres -c "psql -h 127.0.0.1 -c 'DROP DATABASE readmeabook_before_restore'"
 ```
+Step 1 failed: `DROP DATABASE readmeabook_restore` and start over; the live data is untouched.
 
 ## Migration: Named Volumes → Bind Mounts
 
