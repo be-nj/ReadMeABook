@@ -12,9 +12,9 @@
 import { spawn } from 'child_process';
 import * as fs from 'fs/promises';
 import * as path from 'path';
-import { filesEqual, sameLeadingBytes } from './copy-file';
+import { filesEqual, isSameFile, sameLeadingBytes } from './copy-file';
 import { parseDiscFolderName } from './disc-layout';
-import { isAudioFile } from './import-inventory';
+import { isAudioFile, type PlacementRecord } from './import-inventory';
 import { capFilenameBytes } from './path-component';
 
 const AUDIO_HASH_TIMEOUT_MS = 10 * 60 * 1000;
@@ -178,4 +178,20 @@ export async function checkTargetFolder(check: FolderCheck): Promise<FolderVerdi
     }
   }
   return { kind: 'occupied', files: first.foreign };
+}
+
+/**
+ * After placing: an existing file with this import's audio but other tags counts as `present` (delivered,
+ * but no evidence for deleting the source). Returns the names in the way when no file was placed at all.
+ */
+export async function settleRecords(records: PlacementRecord[], sameAudio: ReadonlySet<string>): Promise<string[]> {
+  const taken = new Set<string>();
+  let inLibrary = false;
+  for (const record of records) {
+    if (record.status === 'differs' && sameAudio.has(path.resolve(record.target))) record.status = 'present';
+    // A library symlink to the source is the source, only not a copy of it
+    if (record.status === 'differs' && !(await isSameFile(record.source, record.target))) taken.add(path.basename(record.target));
+    else inLibrary = true;
+  }
+  return inLibrary ? [] : [...taken];
 }

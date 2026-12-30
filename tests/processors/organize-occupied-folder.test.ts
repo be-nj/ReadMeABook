@@ -11,6 +11,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPrismaMock } from '../helpers/prisma';
+import { available, ffmpeg } from '../utils/mp4-tags.helpers';
 
 const prismaMock = createPrismaMock();
 const configMock = vi.hoisted(() => ({ getBackendMode: vi.fn(), get: vi.fn(), getShelves: vi.fn(async () => []) }));
@@ -133,6 +134,41 @@ describe('import into a folder that holds another recording', () => {
     expect(results.filter((r) => r.success)).toHaveLength(1);
     expect(Object.keys(tree(bookDir))).toHaveLength(1);
   });
+});
+
+describe('an import that placed nothing', () => {
+  it('is not delivered when the library name is taken by something that is no file', async () => {
+    fs.mkdirSync(path.join(bookDir, 'Book.mp3'), { recursive: true });
+    write(path.join(download, 'Book.mp3'), 'the new recording');
+
+    expect(await run()).toMatchObject({ success: false });
+
+    expect(lastStatus()).toMatchObject({ status: 'failed', errorMessage: expect.stringMatching(/^Held before import: the library folder .*Book\.mp3/) });
+    expect(prismaMock.audiobook.update).not.toHaveBeenCalled();
+    expect(tree(bookDir)).toEqual({});
+    expect(tree(download)).toEqual({ 'Book.mp3': 'the new recording' });
+  });
+
+  it.skipIf(!available)('is delivered when the file there is the same recording with other tags (real ffmpeg)', async () => {
+    fs.mkdirSync(download, { recursive: true });
+    fs.mkdirSync(bookDir, { recursive: true });
+    const source = path.join(download, 'Book.mp3');
+    const tone = (hz: number) => ['-f', 'lavfi', '-i', `sine=frequency=${hz}:duration=1`, '-c:a', 'libmp3lame'];
+    await ffmpeg(['-y', ...tone(440), source]);
+    await ffmpeg(['-y', '-i', source, '-c', 'copy', '-metadata', 'title=An older and longer title', path.join(bookDir, 'Book.mp3')]);
+    const before = fs.readFileSync(path.join(bookDir, 'Book.mp3'));
+
+    expect(await run()).toMatchObject({ success: true });
+    expect(lastStatus()).toMatchObject({ status: 'downloaded' });
+    expect(fs.readFileSync(path.join(bookDir, 'Book.mp3')).equals(before)).toBe(true);
+    expect(fs.existsSync(source)).toBe(true);
+    // The library file is this book's: its name stays the evidence for a later delete
+    expect(prismaMock.audiobook.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ filesHash: expect.any(String) }) }));
+
+    // Same length and format, other audio
+    await ffmpeg(['-y', ...tone(880), path.join(bookDir, 'Book.mp3')]);
+    expect(await run()).toMatchObject({ success: false });
+  }, 60_000);
 });
 
 describe('Import Anyway on an occupied folder', () => {

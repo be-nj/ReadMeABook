@@ -21,7 +21,7 @@ import { checkTaggedChapters, CHAPTER_TABLE_CHANGED } from './chapter-guard';
 import { MAX_COVER_ART_BYTES, MAX_COVER_ART_REDIRECTS, cachedThumbnailPath, isAllowedRemoteCoverUrl, isLibraryCoverSource } from './cover-art-url';
 import { FILE_PLACEMENT_LABELS, isLinkPlacement, type FilePlacement } from './library-placement';
 import type { LinkRefusal } from './link-file';
-import { checkTargetFolder, lockTargetFolder } from './occupied-folder';
+import { checkTargetFolder, lockTargetFolder, settleRecords } from './occupied-folder';
 import { createdFolders, placeOpf, runLinkPass, undoRefusedImport } from './organize-link-pass';
 import type { OpfOutcome } from './opf-sidecar';
 import { createMergeRunDir, prepareMergeTempDir, removeMergeRunDir, removeTagCopies, tagCopyPaths } from './organize-run-temp';
@@ -564,6 +564,15 @@ export class FileOrganizer {
             await logger?.error(`Failed to copy ${filename}: ${placed.reason}`);
             result.errors.push(`Failed to copy ${audioFile}: ${placed.reason}`);
         }
+      }
+
+      // Every name was taken by something else: this recording is not in the library
+      const taken = await settleRecords(result.records!, folder.sameAudio);
+      if (taken.length > 0) {
+        await undoRefusedImport(newFolders, opf, logger);
+        result.targetPath = targetPath;
+        result.occupied = { folder: path.relative(this.mediaDir, targetPath), files: taken };
+        return result;
       }
 
       // Handle cover art
