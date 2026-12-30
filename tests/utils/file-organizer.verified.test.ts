@@ -253,26 +253,23 @@ describe('FileOrganizer placement records', () => {
     });
     await coerceToPlexCompatible(result.audioFiles, coercibleTargets(result.records!));
 
-    expect(result.records![0]).toMatchObject({ status: 'differs' });
+    expect(result.occupied).toEqual({ folder: path.join('Author', 'Book'), files: ['Book.mp4'] });
     expect(fs.readdirSync(lib)).toEqual(['Book.mp4']);
     expect(fs.readFileSync(path.join(lib, 'Book.mp4'), 'utf8')).toBe('other-bytes');
   });
 
-  it('re-copies a truncated library file and keeps a different one untouched', async () => {
+  it('re-copies a truncated library file', async () => {
     write(path.join(source, 'Part 1.mp3'), 'complete first part');
     write(path.join(source, 'Part 2.mp3'), 'complete second part');
     const target = path.join(media, 'Author', 'Book');
     write(path.join(target, 'Part 1.mp3'), 'complete fi');
-    write(path.join(target, 'Part 2.mp3'), 'a different book');
 
     const result = await organize();
 
     expect(fs.readFileSync(path.join(target, 'Part 1.mp3'), 'utf8')).toBe('complete first part');
-    expect(fs.readFileSync(path.join(target, 'Part 2.mp3'), 'utf8')).toBe('a different book');
     const byName = new Map(result.records!.map((r) => [path.basename(r.source), r]));
     expect(byName.get('Part 1.mp3')).toMatchObject({ status: 'copied', verified: true });
-    expect(byName.get('Part 2.mp3')).toMatchObject({ status: 'differs', verified: false });
-    expect(result.errors.join(' ')).toContain('Part 2.mp3 not imported');
+    expect(byName.get('Part 2.mp3')).toMatchObject({ status: 'copied', verified: true });
   });
 
   it('records a library symlink to the download as differs, unverified (tagged, no byte compare)', async (ctx) => {
@@ -298,15 +295,15 @@ describe('FileOrganizer placement records', () => {
     expect(fs.readFileSync(original, 'utf8')).toBe('original-bytes');
   });
 
-  it('succeeds when every file is already in the library with different content (nothing overwritten)', async () => {
+  it('stops when the library holds a different file by the same name (nothing overwritten)', async () => {
     write(path.join(source, 'Part 1.mp3'), 'new download one');
     const target = path.join(media, 'Author', 'Book');
     write(path.join(target, 'Part 1.mp3'), 'the library copy, longer than the new one');
 
     const result = await organize();
 
-    expect(result.success).toBe(true);
-    expect(result.records![0]).toMatchObject({ status: 'differs', verified: false });
+    expect(result.success).toBe(false);
+    expect(result.occupied!.files).toEqual(['Part 1.mp3']);
     expect(fs.readFileSync(path.join(target, 'Part 1.mp3'), 'utf8')).toBe('the library copy, longer than the new one');
   });
 

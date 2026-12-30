@@ -82,6 +82,19 @@ Result: Douglas Preston, Lincoln Child/Pendergast/01 - Relic/
 - **Limit:** two recordings of nearly the same length are not told apart; an ASIN in the file name is only named in the message (one recording has different ASINs per store)
 - **Automatic re-requests** (shelf sync, watched lists) skip a held book: [release-blocklist.md](../admin-features/release-blocklist.md#automatic-re-requests-409)
 
+## Occupied Book Folder (two recordings, one folder)
+
+- **Why:** without `{asin}` or `{narrator}` in the path template, two recordings of one book get the same folder and Audiobookshelf shows one mixed book
+- **Check** (`src/lib/utils/occupied-folder.ts`, called by `organize()` after merge and tagging, before anything is written): audio directly in the target folder and in its disc folders (`CD1/`). Ebooks, covers and other files never count
+- **Not in the way:** the import's own source files (import in place; same path or inode); a file with a planned name (or its coerced `.m4b` name) that is byte-equal, a cut-off copy (byte prefix), or has the same audio packets with other tags (ffmpeg `md5` of the first audio stream)
+- **In the way:** every other audio file, also one with a planned name but other content. Whole import stops, no file is written, changed or removed
+- Template without `{title}`, `{asin}` and `{seriesPart}` (several books per folder on purpose): only planned names are compared
+- One import at a time per target folder (`lockTargetFolder`, in-process), so two recordings started together do not both find it empty
+- **Client download:** `failed`, message starts with `FOLDER_HELD_PREFIX` (= `EDITION_HELD_PREFIX` + folder, so it behaves like an edition hold), one notification, download kept, `edition_held` not set (the release is right)
+- **Import Anyway** then queues with `separateFolder`: usual folder when it is free by now, else `<folder> [ASIN]`, then `<folder> (2)`, `(3)`, … (first one without foreign audio, so a retry continues in its own folder). `edition_accepted` stays unset. An import retry queued later by `retry_failed_imports` does not carry the choice: it is held again
+- **Manual/Bulk Import:** `failed` ("Not imported: the library folder …"), no Import Anyway; run it again after the fix
+- **Limits:** a second import of further parts of the same book, or of the same files under changed naming/merge settings, is held too
+
 ## Library Removed Before the Import
 
 - The book's saved library (`audiobooks.shelf_library_id`) is not among the enabled ones any more: nothing is copied (`ShelfRemovedError`, `src/lib/services/request-shelf.ts`)

@@ -32,6 +32,7 @@ import { addAutoBlock } from '../services/blocklist.service';
 import { updateRequestUnlessStopped } from '../utils/request-stop-guard';
 import { COMPLETED_STATUSES } from '../constants/request-statuses';
 import { findEditionMismatch, holdForEdition, isEditionAccepted } from './organize-edition-check';
+import { holdForOccupiedFolder } from './organize-occupied-folder';
 import { createMergeProgressReporter } from '../utils/merge-progress';
 import { createAudibleDetailsLoader, readMetadataTaggingEnabled, resolveTagDetails } from './organize-tag-details';
 import { readImportLibrarySettings, recordLinkOutcome, refuseLinkedImport } from './organize-library-placement';
@@ -320,6 +321,7 @@ export async function processOrganizeFiles(payload: OrganizeFilesPayload, run: I
         onMergeProgress: (percent) => mergeProgress.report(percent),
         filePlacement: library.placement,
         writeOpf: library.opf,
+        besideOccupied: payload.separateFolder,
       }
     ).finally(() => mergeProgress.settle());
 
@@ -327,6 +329,10 @@ export async function processOrganizeFiles(payload: OrganizeFilesPayload, run: I
     if (result.linkRefused) {
       const manual = !downloadHistoryId && typeof cleanupSource === 'boolean';
       return await refuseLinkedImport(requestId, { ...result, linkRefused: result.linkRefused }, manual, logger);
+    }
+    // The book folder holds another recording: an admin decides, nothing was written
+    if (result.occupied) {
+      return await holdForOccupiedFolder(requestId, result.occupied, !downloadHistoryId && typeof cleanupSource === 'boolean', logger);
     }
     if (!result.success) {
       throw new Error(`File organization failed: ${result.errors.join(', ')}`);

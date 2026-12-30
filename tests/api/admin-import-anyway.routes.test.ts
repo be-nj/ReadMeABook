@@ -41,6 +41,15 @@ describe('POST /api/admin/requests/[id]/import-anyway', () => {
     expect(prismaMock.downloadHistory.update.mock.calls).toEqual([[{ where: { id: 'dh-1' }, data: { editionAccepted: true } }]]);
   });
 
+  it('files a download held for its folder separately, and stores no decision about the recording', async () => {
+    prismaMock.request.findFirst.mockResolvedValue({
+      id: 'req-1', audiobookId: 'ab-1', status: 'failed', errorMessage: 'Held before import: the library folder "Author/Book" already holds audio',
+    });
+    expect((await post()).status).toBe(200);
+    expect(jobQueueMock.addOrganizeJob).toHaveBeenCalledWith('req-1', 'ab-1', '/downloads/Book.m4b', undefined, undefined, undefined, 'dh-1', { separateFolder: true });
+    expect(prismaMock.downloadHistory.update).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['a request that failed for another reason', () => prismaMock.request.findFirst.mockResolvedValue({ id: 'req-1', status: 'failed', errorMessage: 'No space' }), 400],
     ['a missing request', () => prismaMock.request.findFirst.mockResolvedValue(null), 404],

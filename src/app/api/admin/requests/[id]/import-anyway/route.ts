@@ -5,12 +5,14 @@
  * Imports the finished download of a request the edition check held (organize-edition-check.ts),
  * without checking its running time again: the decision is stored on the download
  * (DownloadHistory.editionAccepted), so a retried import keeps it.
+ * A download held because its library folder holds another recording goes to a folder of its own
+ * (or to the usual one, when that is free by now); its running time was not in question, so nothing is stored.
  */
 
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth, requireAdmin, AuthenticatedRequest } from '@/lib/middleware/auth';
 import { prisma } from '@/lib/db';
-import { isHeldForEdition } from '@/lib/constants/edition-check';
+import { isHeldForEdition, isHeldForFolder } from '@/lib/constants/edition-check';
 import { getJobQueueService } from '@/lib/services/job-queue.service';
 import { refuseAccessRequest } from '@/lib/services/access-request-guard';
 import { RMABLogger } from '@/lib/utils/logger';
@@ -52,15 +54,16 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         if (count !== 1) {
           return NextResponse.json({ error: 'Changed', message: 'This request changed meanwhile; try again' }, { status: 409 });
         }
+        const forFolder = isHeldForFolder(held);
         try {
-          await prisma.downloadHistory.update({ where: { id: download.id }, data: { editionAccepted: true } });
-          await jobQueue.addOrganizeJob(id, held.audiobookId, download.downloadPath, undefined, undefined, undefined, download.id, { acceptEdition: true });
+          if (!forFolder) await prisma.downloadHistory.update({ where: { id: download.id }, data: { editionAccepted: true } });
+          await jobQueue.addOrganizeJob(id, held.audiobookId, download.downloadPath, undefined, undefined, undefined, download.id, forFolder ? { separateFolder: true } : { acceptEdition: true });
         } catch (error) {
           await prisma.request.updateMany({
             where: { id, status: 'processing' },
             data: { status: held.status, errorMessage: held.errorMessage },
           });
-          await prisma.downloadHistory.update({ where: { id: download.id }, data: { editionAccepted: false } }).catch(() => undefined);
+          if (!forFolder) await prisma.downloadHistory.update({ where: { id: download.id }, data: { editionAccepted: false } }).catch(() => undefined);
           throw error;
         }
         logger.info(`Importing the held download of request ${id} anyway`, { requestId: id, adminId: req.user?.id });

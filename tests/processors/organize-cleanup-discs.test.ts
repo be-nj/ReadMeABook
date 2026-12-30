@@ -115,13 +115,13 @@ describe('remove source after a multi-disc manual import', () => {
     expect(listAll(book)).toEqual(['Disc 1/Disc 1.cue', 'Disc 1/cover.jpg', 'Disc 2/playlist.m3u', 'Extras/bonus.m4a', 'folder.jpg']);
   });
 
-  it('keeps a source whose library copy differs, and never touches the library file', async () => {
+  it('keeps every source when a library file differs, and never touches the library file', async () => {
     mkfile('Disc 2-01.m4a', target, 'the library has other bytes');
     const result = await runOrganize({ cleanupSource: true, selectedFiles: DISC_FILES });
-    expect(result.success).toBe(true);
+    expect(result.success).toBe(false);
     expect(fs.readFileSync(path.join(target, 'Disc 2-01.m4a'), 'utf8')).toBe('the library has other bytes');
-    expect(fs.existsSync(path.join(book, 'Disc 2', '01.m4a'))).toBe(true);
-    expect(fs.existsSync(path.join(book, 'Disc 1', '01.m4a'))).toBe(false);
+    expect(listAll(target)).toEqual(['Disc 2-01.m4a']);
+    DISC_FILES.forEach((f) => expect(fs.existsSync(path.join(book, f))).toBe(true));
   });
 
   it("selected '/' entries match the organizer's walk on this platform's separators", async () => {

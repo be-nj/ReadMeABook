@@ -21,6 +21,7 @@ import { checkTaggedChapters, CHAPTER_TABLE_CHANGED } from './chapter-guard';
 import { MAX_COVER_ART_BYTES, MAX_COVER_ART_REDIRECTS, cachedThumbnailPath, isAllowedRemoteCoverUrl, isLibraryCoverSource } from './cover-art-url';
 import { FILE_PLACEMENT_LABELS, isLinkPlacement, type FilePlacement } from './library-placement';
 import type { LinkRefusal } from './link-file';
+import { checkTargetFolder, lockTargetFolder } from './occupied-folder';
 import { createdFolders, placeOpf, runLinkPass, undoRefusedImport } from './organize-link-pass';
 import type { OpfOutcome } from './opf-sidecar';
 import { createMergeRunDir, prepareMergeTempDir, removeMergeRunDir, removeTagCopies, tagCopyPaths } from './organize-run-temp';
@@ -82,6 +83,8 @@ export interface OrganizationResult {
   linkLeftBehind?: string[];
   /** metadata.opf could not be written (error code). */
   opfError?: string;
+  /** The book folder (relative to the media folder) already holds other audio, named here: nothing was imported. */
+  occupied?: { folder: string; files: string[] };
 }
 
 export interface PlacementOptions {
@@ -101,6 +104,8 @@ export interface PlacementOptions {
   filePlacement?: FilePlacement;
   /** Write metadata.opf into the book folder, before the audio. */
   writeOpf?: boolean;
+  /** Import Anyway: when the book folder holds another recording, use a folder of its own beside it. */
+  besideOccupied?: boolean;
 }
 
 export interface EbookOrganizationResult {
@@ -170,6 +175,7 @@ export class FileOrganizer {
     let mergeRun: { dir: string; mergedName: string } | null = null;
     // This run's tagged copies beside the download, removed in the same finally
     let tagCopies: string[] = [];
+    let unlockFolder: (() => void) | undefined;
     try {
       // Resolve the real on-disk path first: download clients may report a name
       // with a trailing space/dot that the filesystem stripped when creating it.
@@ -209,7 +215,7 @@ export class FileOrganizer {
 
       await logger?.info(`Found ${audioFiles.length} audio files`);
 
-      const targetPath = this.buildTargetPath(this.mediaDir, template, audiobook.author, audiobook.title,
+      let targetPath = this.buildTargetPath(this.mediaDir, template, audiobook.author, audiobook.title,
         audiobook.narrator, audiobook.asin, audiobook.year, audiobook.series, audiobook.seriesPart);
       // Multi-disc sources import disc by disc (merge, copy, rename numbering, disc/track tags); checked before anything is written
       const discImport = isFile ? null : await orderDiscImport(downloadPath, audioFiles, {
@@ -423,15 +429,30 @@ export class FileOrganizer {
         // Don't fail the whole operation if metadata tagging fails - continue with copying files
       }
 
+      const filenames = await this.planTargetFilenames(audioFiles, audiobook, renameConfig, logger);
+      const sourcePathOf = (audioFile: string) =>
+        path.isAbsolute(audioFile) ? audioFile : isFile ? downloadPath : path.join(downloadPath, audioFile);
+
+      // Audio of another recording in the book folder: nothing is written there (occupied-folder.ts)
+      unlockFolder = await lockTargetFolder(targetPath);
+      const folder = await checkTargetFolder({
+        targetPath, template, sourceFiles: result.inventory.files,
+        planned: audioFiles.map((f, i) => ({ name: filenames[i], source: sourcePathOf(f), derivative: taggedFileMap.get(sourcePathOf(f)) })),
+        beside: placement?.besideOccupied ? { asin: audiobook.asin } : undefined,
+      });
+      if (folder.kind === 'occupied') {
+        await logger?.warn(`${targetPath} already holds other audio (${folder.files.join(', ')}); nothing imported`);
+        result.targetPath = targetPath;
+        result.occupied = { folder: path.relative(this.mediaDir, targetPath), files: folder.files };
+        return result;
+      }
+      targetPath = folder.targetPath;
       await logger?.info(`Target path: ${targetPath}`);
 
       // Create target directory (the folders this run creates, for a refused import's cleanup)
       const firstCreated = await fs.mkdir(targetPath, { recursive: true, mode: this.dirMode });
       const newFolders = linking ? createdFolders(targetPath, firstCreated) : [];
 
-      const filenames = await this.planTargetFilenames(audioFiles, audiobook, renameConfig, logger);
-      const sourcePathOf = (audioFile: string) =>
-        path.isAbsolute(audioFile) ? audioFile : isFile ? downloadPath : path.join(downloadPath, audioFile);
       const compareExistingFor = (target: string) =>
         placement?.compareExisting === true || COERCION_CANDIDATE_EXTENSIONS.includes(path.extname(target).toLowerCase());
 
@@ -625,6 +646,7 @@ export class FileOrganizer {
       result.errors.push(error instanceof Error ? error.message : 'Unknown error');
       return result;
     } finally {
+      unlockFolder?.();
       if (mergeRun) await removeMergeRunDir(this.tempDir, mergeRun.dir, mergeRun.mergedName, logger);
       await removeTagCopies(tagCopies, logger);
     }

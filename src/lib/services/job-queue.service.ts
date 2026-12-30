@@ -730,7 +730,7 @@ export class JobQueueService {
     cleanupSource?: boolean,
     selectedFiles?: string[],
     downloadHistoryId?: string,
-    opts?: { priority?: number; acceptEdition?: boolean }
+    opts?: { priority?: number; acceptEdition?: boolean; separateFolder?: boolean }
   ): Promise<string> {
     return await addImportJob(
       this.organizeQueue,
@@ -743,6 +743,7 @@ export class JobQueueService {
         selectedFiles,
         downloadHistoryId,
         ...(opts?.acceptEdition ? { acceptEdition: true } : {}),
+        ...(opts?.separateFolder ? { separateFolder: true } : {}),
       } as OrganizeFilesPayload,
       { priority: opts?.priority ?? DEFAULT_IMPORT_PRIORITY }
     );
