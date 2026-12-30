@@ -136,7 +136,7 @@ export function ShelfEditor({ settings, onChange, libraries }: ShelfEditorProps)
   return (
     <div>
       <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-        Audiobook Libraries (Shelves)
+        Audiobook Libraries
       </label>
       {libraries.length > 0 ? (
         <div className="space-y-3">
@@ -170,7 +170,7 @@ export function ShelfEditor({ settings, onChange, libraries }: ShelfEditorProps)
                             <label
                               key={r.code}
                               className={`flex items-center gap-1 text-sm cursor-pointer ${foreign ? 'text-gray-400 dark:text-gray-500' : 'text-gray-700 dark:text-gray-300'}`}
-                              title={foreign ? `Different language (${r.language}) than this shelf (${shelf.language})` : undefined}
+                              title={foreign ? `Different language (${r.language}) than this library (${shelf.language})` : undefined}
                             >
                               <input
                                 type="checkbox"
@@ -249,7 +249,7 @@ export function ShelfEditor({ settings, onChange, libraries }: ShelfEditorProps)
                           checked={!!shelf.isPrimary}
                           onChange={() => handleSetPrimary(lib.id)}
                         />
-                        <span>Primary (search default until a shelf is picked)</span>
+                        <span>Primary (search default until a library is picked)</span>
                       </label>
                     </div>
                   </div>
@@ -264,7 +264,8 @@ export function ShelfEditor({ settings, onChange, libraries }: ShelfEditorProps)
         </div>
       )}
       <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
-        Enable each library you use and set its language, audience, and where downloads are filed.
+        Enable each library you use and choose its Audible stores, its audience and where downloads are filed.
+        The home store sets its language.
         Ownership is detected across all enabled libraries.
       </p>
     </div>

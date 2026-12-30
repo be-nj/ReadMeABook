@@ -198,7 +198,7 @@ export function AudiobookshelfSection({
           ))}
         </select>
         <p className="text-sm text-gray-500 dark:text-gray-400">
-          Fallback Audible region for metadata lookups and for new shelves. Searching uses each shelf&apos;s own stores.
+          Fallback Audible region for metadata lookups and for new libraries. Searching uses each library&apos;s own stores.
         </p>
         <AudibleLanguageFilterOption settings={settings} onChange={onChange} />
       </div>

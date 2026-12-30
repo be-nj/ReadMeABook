@@ -208,6 +208,12 @@ describe('AudiobookshelfSection — shelves', () => {
     expect(shelves.find((s) => s.libraryId === 'de-lib')!.isPrimary).toBe(false);
   });
 
+  it('speaks of libraries; "shelf" stays for reading lists (shelf sync)', () => {
+    renderSection([{ libraryId: 'de-lib', region: 'de', regions: ['de'], language: 'de', audience: 'adult', mediaPath: '/m', isPrimary: true }]);
+    expect(document.body.textContent).not.toMatch(/\bshel(f|ves)\b(?! sync)/i);
+    expect(document.querySelector('[title*="shelf"]')).toBeNull();
+  });
+
   it('editing a shelf does not touch the connection test result', () => {
     const { onValidationChange } = renderSection([
       { libraryId: 'de-lib', region: 'de', language: 'de', audience: 'adult', mediaPath: '', isPrimary: true },

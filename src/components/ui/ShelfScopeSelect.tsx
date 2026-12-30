@@ -31,11 +31,10 @@ export function ShelfScopeSelect({ id, shelves, value, onChange, className = '',
       </label>
       <select
         id={id}
-        value={value}
+        value={value || (shelves.find((s) => s.isPrimary) ?? shelves[0]).libraryId}
         onChange={(e) => onChange(e.target.value)}
         className="min-w-0 px-2 py-1 border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100"
       >
-        <option value="">Default ({shelves.find((s) => s.isPrimary)?.label || shelves[0].label})</option>
         {shelves.map((s) => (
           <option key={s.libraryId} value={s.libraryId}>
             {s.label} ({storeNames(s.regions)})
