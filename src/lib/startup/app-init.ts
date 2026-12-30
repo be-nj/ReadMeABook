@@ -15,6 +15,7 @@ import { RMABLogger } from '@/lib/utils/logger';
 import { STARTUP_REDIS_PING_TIMEOUT_MS } from '@/lib/constants/startup';
 import { processSingleton } from '@/lib/utils/process-singleton';
 import { resetInterruptedMergeProgress } from '@/lib/utils/merge-progress';
+import { startOrphanCheckInBackground } from '@/lib/startup/orphaned-requests';
 import { startDiscordBotInBackground } from '@/lib/services/discord/discord-runtime';
 
 const logger = RMABLogger.create('Startup');
@@ -110,6 +111,7 @@ async function runInit(): Promise<AppInitOutcome> {
     logger.info('Application services initialized successfully');
     // Not awaited: a slow or unreachable Discord never delays the init route's answer
     startDiscordBotInBackground();
+    startOrphanCheckInBackground();
     return 'initialized';
   } catch (error) {
     logger.error('Failed to initialize services', { error: error instanceof Error ? error.message : String(error) });

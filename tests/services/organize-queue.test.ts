@@ -18,6 +18,7 @@ const newQueueMock = vi.hoisted(() => () => ({
   process: vi.fn(),
   add: vi.fn(),
   getJob: vi.fn(),
+  getJobs: vi.fn(),
   setMaxListeners: vi.fn(),
 }));
 const queueMock = vi.hoisted(() => newQueueMock());
@@ -408,6 +409,27 @@ describe('import queue (#629)', () => {
       await handler(job);
       expect(runArg(2).claimedBefore).toBe(false);
     });
+  });
+
+  it('getLiveRequestIds: the requests of every unfinished job on both queues', async () => {
+    const service = await startService();
+    // Bull answers null for a job removed during the read; scheduled jobs name no request
+    queueMock.getJobs.mockResolvedValue([{ data: { requestId: 'req-1' } }, null, { data: { scheduledJobId: 's-1' } }]);
+    organizeQueueMock.getJobs.mockResolvedValue([{ data: { requestId: 'req-2' } }]);
+    await expect(service.getLiveRequestIds()).resolves.toEqual(new Set(['req-1', 'req-2']));
+    for (const queue of [queueMock, organizeQueueMock]) expect(queue.getJobs).toHaveBeenCalledWith(['active', 'waiting', 'delayed', 'paused']);
+    organizeQueueMock.getJobs.mockRejectedValue(new Error('redis down'));
+    await expect(service.getLiveRequestIds()).rejects.toThrow('redis down');
+  });
+
+  it('addOrganizeJob carries the choice of a folder of its own only when it was made', async () => {
+    const service = await startService();
+    organizeQueueMock.add.mockClear();
+    await service.addOrganizeJob('req-1', 'ab-1', '/downloads/book', undefined, undefined, undefined, 'dh-1', { separateFolder: true });
+    await service.addOrganizeJob('req-1', 'ab-1', '/downloads/book', undefined, undefined, undefined, 'dh-1');
+    const payloads = organizeQueueMock.add.mock.calls.map((call: unknown[]) => call[1]);
+    expect(payloads[0]).toMatchObject({ separateFolder: true });
+    expect(payloads[1]).not.toHaveProperty('separateFolder');
   });
 
   describe('findQueuedImport (hasQueuedImport)', () => {

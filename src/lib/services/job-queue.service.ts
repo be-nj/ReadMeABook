@@ -1053,6 +1053,12 @@ export class JobQueueService {
     return (await findQueuedImport(requestId, this.queue, this.organizeQueue)) !== null;
   }
 
+  /** Requests with a job that is waiting, delayed, paused or running in either queue; throws when that cannot be read */
+  async getLiveRequestIds(): Promise<Set<string>> {
+    const jobs = await Promise.all([this.queue, this.organizeQueue].map((q) => q.getJobs(['active', 'waiting', 'delayed', 'paused'])));
+    return new Set(jobs.flat().flatMap((job) => (job?.data?.requestId ? [String(job.data.requestId)] : [])));
+  }
+
   /** The queue that holds a job with this Bull id */
   private queueFor(bullJobId: string): Queue.Queue {
     return isOrganizeBullJobId(bullJobId) ? this.organizeQueue : this.queue;

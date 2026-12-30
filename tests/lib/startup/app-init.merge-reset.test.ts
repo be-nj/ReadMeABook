@@ -22,6 +22,8 @@ vi.mock('@/lib/services/credential-migration.service', () => ({
   runCredentialMigration: vi.fn(async () => { order.push('credentials'); }),
 }));
 vi.mock('@/lib/services/scheduler.service', () => ({ getSchedulerService: () => ({ start: startMock }) }));
+const orphanMock = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/startup/orphaned-requests', () => ({ startOrphanCheckInBackground: orphanMock }));
 vi.mock('@/lib/utils/merge-progress', () => ({ resetInterruptedMergeProgress: resetMock }));
 
 describe('runAppInitOnce: merge progress reset', () => {
@@ -54,6 +56,17 @@ describe('runAppInitOnce: merge progress reset', () => {
 
     expect(resetMock).toHaveBeenCalledTimes(1);
     expect(order).toEqual(['credentials', 'reset', 'credentials', 'scheduler']);
+  });
+
+  it('starts the check for requests without a job once, after a successful init', async () => {
+    orphanMock.mockClear();
+    startMock.mockImplementationOnce(async () => { throw new Error('redis gone'); });
+    const { runAppInitOnce } = await freshInit();
+    await runAppInitOnce();
+    expect(orphanMock).not.toHaveBeenCalled();
+    await runAppInitOnce();
+    await runAppInitOnce();
+    expect(orphanMock).toHaveBeenCalledTimes(1);
   });
 
   it('a failed reset never stops the init', async () => {
