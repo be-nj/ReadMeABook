@@ -19,7 +19,7 @@ import { parseSabCategories, sabCategoryFolder } from '@/lib/integrations/sabnzb
 const prismaMock = createPrismaMock();
 const organizerMock = vi.hoisted(() => ({ organize: vi.fn(), organizeEbook: vi.fn() }));
 const jobQueueMock = vi.hoisted(() => ({ addNotificationJob: vi.fn(() => Promise.resolve()) }));
-const configMock = vi.hoisted(() => ({ getBackendMode: vi.fn(), get: vi.fn() }));
+const configMock = vi.hoisted(() => ({ getShelves: async () => [], getBackendMode: vi.fn(), get: vi.fn() }));
 const postProcess = vi.hoisted(() => vi.fn(async () => undefined));
 const usenet = vi.hoisted(() => ({
   config: null as null | Record<string, unknown>,

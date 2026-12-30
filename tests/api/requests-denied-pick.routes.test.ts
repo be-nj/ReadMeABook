@@ -14,7 +14,7 @@ import { createPrismaMock } from '../helpers/prisma';
 let authRequest: { user: { id: string; role: string }; json: ReturnType<typeof vi.fn> };
 
 const prismaMock = createPrismaMock();
-const configServiceMock = vi.hoisted(() => ({ get: vi.fn(), getAudibleRegion: vi.fn() }));
+const configServiceMock = vi.hoisted(() => ({ getShelves: async () => [], get: vi.fn(), getAudibleRegion: vi.fn() }));
 const jobQueueMock = vi.hoisted(() => ({ addDownloadJob: vi.fn(), addNotificationJob: vi.fn(() => Promise.resolve()) }));
 
 vi.mock('@/lib/db', () => ({ prisma: prismaMock }));

@@ -50,6 +50,7 @@ vi.mock('@/lib/services/download-selection-guard', () => ({
 }));
 vi.mock('@/lib/services/config.service', () => ({
   getConfigService: () => ({
+    getShelves: async () => [],
     get: async (key: string) => CONFIG[key] ?? null,
     getAudibleRegion: async () => 'us',
   }),

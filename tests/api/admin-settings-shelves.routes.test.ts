@@ -164,8 +164,8 @@ describe('Admin settings — Audiobookshelf shelves roundtrip', () => {
     ({ libraryId, language: 'de', audience: 'kids', region: 'de', regions: ['de'], mediaPath: `/m/${libraryId}`, isPrimary: false, ...over });
 
   it.each([
-    ['listed twice', [shelf('a'), shelf('a')], 'Library a is listed more than once'],
-    ['without a folder', [shelf('a', { mediaPath: '  ' })], 'Library a needs a media output path'],
+    ['listed twice', [shelf('a'), shelf('a')], 'Library "a" is listed more than once'],
+    ['without a folder', [shelf('a', { mediaPath: '  ' })], 'Library "a" needs a media output path'],
     ['with a relative folder', [shelf('a', { mediaPath: 'media' })], 'must be absolute'],
     ['on the filesystem root', [shelf('a', { mediaPath: '/' })], 'filesystem root'],
     ['in the download directory', [shelf('a', { mediaPath: '/downloads/' })], 'download directory'],

@@ -48,6 +48,7 @@ vi.mock('@/lib/services/download-selection-guard', () => ({
 }));
 vi.mock('@/lib/services/config.service', () => ({
   getConfigService: () => ({
+    getShelves: async () => [],
     get: async (key: string) => ({
       ebook_indexer_search_enabled: 'true',
       prowlarr_indexers: JSON.stringify([{ id: 1, name: 'Indexer', protocol: 'torrent', priority: 10, ebookCategories: [7020] }]),

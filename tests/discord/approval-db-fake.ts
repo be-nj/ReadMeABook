@@ -65,6 +65,7 @@ export function fakePrisma(db: FakeDb) {
   };
   return {
     prisma: {
+      configuration: { findUnique: async () => null },
       request: {
         findFirst: vi.fn(find),
         findUnique: vi.fn(find),
