@@ -8,6 +8,7 @@ import { requireAuth, AuthenticatedRequest } from '@/lib/middleware/auth';
 import { prisma } from '@/lib/db';
 import bcrypt from 'bcrypt';
 import { getEncryptionService } from '@/lib/services/encryption.service';
+import { generateAccessToken, generateRefreshToken } from '@/lib/utils/jwt';
 import { RMABLogger } from '@/lib/utils/logger';
 import { readJsonBody } from '@/lib/utils/request-body';
 import { formatRetryAfter, refund, reserve } from '@/lib/utils/rateLimit';
@@ -24,6 +25,7 @@ const logger = RMABLogger.create('API.Auth.ChangePassword');
  * - Requires current password verification
  * - New password must be at least 8 characters
  * - New password must be different from current password
+ * - Ends every earlier session of the account; the answer carries new tokens for this device
  */
 export async function POST(request: NextRequest) {
   return requireAuth(request, async (req: AuthenticatedRequest) => {
@@ -93,6 +95,7 @@ export async function POST(request: NextRequest) {
           authProvider: true,
           plexId: true,
           plexUsername: true,
+          role: true,
         },
       });
 
@@ -188,11 +191,22 @@ export async function POST(request: NextRequest) {
       // Encrypt the new hash before storing
       const encryptedHash = encryptionService.encrypt(hashedPassword);
 
+      // Taken before the new tokens are made, so they count as issued after it
+      const sessionsInvalidatedAt = new Date();
+      const accessToken = generateAccessToken({
+        sub: user.id,
+        plexId: user.plexId,
+        username: user.plexUsername,
+        role: user.role,
+      });
+      const refreshToken = generateRefreshToken(user.id);
+
       // Update password in database
       await prisma.user.update({
         where: { id: user.id },
         data: {
           authToken: encryptedHash,
+          sessionsInvalidatedAt,
           updatedAt: new Date(),
         },
       });
@@ -206,6 +220,8 @@ export async function POST(request: NextRequest) {
       const response = NextResponse.json({
         success: true,
         message: 'Password changed successfully',
+        accessToken,
+        refreshToken,
       });
       renewKnownBrowser(response, request, { id: user.id, authToken: encryptedHash });
       return response;

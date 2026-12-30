@@ -315,4 +315,50 @@ describe('Change password route', () => {
       expect(response.headers.get('set-cookie')).toBeNull();
     });
   });
+
+  describe('sessions after a password change', () => {
+    const change = async (currentPassword: string) => {
+      const { POST } = await import('@/app/api/auth/change-password/route');
+      const request = makeRequest({ currentPassword, newPassword: 'newpass123', confirmPassword: 'newpass123' });
+      const response = await POST(request as unknown as Parameters<typeof POST>[0]);
+      return { status: response.status, body: await response.json() };
+    };
+
+    beforeEach(() => {
+      prismaMock.user.findUnique.mockResolvedValue({
+        id: 'user-1', authProvider: 'local', authToken: 'enc-hash', plexId: 'local-user', plexUsername: 'user', role: 'admin',
+      });
+      encryptionMock.decrypt.mockReturnValue('hash');
+      bcryptMock.compare.mockImplementation(async (password: string) => password === 'oldpass');
+      bcryptMock.hash.mockResolvedValue('new-hash');
+      encryptionMock.encrypt.mockReturnValue('enc-new-hash');
+      prismaMock.user.update.mockResolvedValue({});
+    });
+
+    it('ends earlier sessions and signs this device in again', async () => {
+      const { getSessionRefusal } = await import('@/lib/services/auth/local-account-status');
+      const { verifyAccessToken, verifyRefreshToken } = await import('@/lib/utils/jwt');
+      const issuedEarlier = Math.floor(Date.now() / 1000) - 60;
+
+      const { status, body } = await change('oldpass');
+
+      expect(status).toBe(200);
+      const { sessionsInvalidatedAt } = prismaMock.user.update.mock.calls[0][0].data;
+      expect(getSessionRefusal({ sessionsInvalidatedAt }, issuedEarlier)).toBe('sessions_revoked');
+      const access = verifyAccessToken(body.accessToken);
+      expect(access).toMatchObject({ sub: 'user-1', plexId: 'local-user', username: 'user', role: 'admin' });
+      expect(getSessionRefusal({ sessionsInvalidatedAt }, access!.iat)).toBeNull();
+      const refresh = verifyRefreshToken(body.refreshToken);
+      expect(refresh?.sub).toBe('user-1');
+      expect(getSessionRefusal({ sessionsInvalidatedAt }, refresh!.iat)).toBeNull();
+    });
+
+    it('ends no session when the current password is wrong', async () => {
+      const { status, body } = await change('wrong');
+
+      expect(status).toBe(400);
+      expect(body.accessToken).toBeUndefined();
+      expect(prismaMock.user.update).not.toHaveBeenCalled();
+    });
+  });
 });

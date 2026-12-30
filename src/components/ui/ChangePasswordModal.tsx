@@ -121,6 +121,9 @@ export function ChangePasswordModal({ isOpen, onClose }: ChangePasswordModalProp
       const data = await response.json();
 
       if (response.ok && data.success) {
+        // The change ended every earlier session; these tokens keep this device signed in
+        localStorage.setItem('refreshToken', data.refreshToken);
+        localStorage.setItem('accessToken', data.accessToken);
         setSuccess(true);
         // Clear form
         setCurrentPassword('');

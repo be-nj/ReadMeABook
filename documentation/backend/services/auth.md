@@ -142,6 +142,7 @@ Handles authentication and authorization: Multiple auth providers (Plex OAuth, O
 - Properly decrypts stored password hash before bcrypt comparison
 - Available to all local users (setup admin, locally registered users)
 - Limit: 10 current-password checks per 15 min per user id (`password-change`), refunded when correct or when the check throws. Non-string fields are a 400 before any slot is taken. Over it: 429 `{success:false, error:'Too many password attempts. Try again in N minutes.'}` + `Retry-After`. The limit counts before the check, so whoever holds a session for the account can keep its password change refused for up to 15 min at a time (planned; wait for the window, or an admin restarts the container, which clears every counter)
+- On success `sessionsInvalidatedAt` is set: every earlier access/refresh token and request download link of the account is refused. The response carries new tokens (`{success, message, accessToken, refreshToken}`); `ChangePasswordModal` stores them, so this device stays signed in (other tabs of the browser too). API tokens and the admin-made login token stay valid
 - On success the response sets a new known-browser cookie for the new password, so the browser that made the change stays known; every other browser's cookie for the account ends and those browsers become known again at their next password sign-in
 
 **Sign-in attempt limits** (`src/lib/services/auth/signin-guard.ts`, `known-browser.ts`, `src/lib/utils/rateLimit.ts`, `client-address.ts`):

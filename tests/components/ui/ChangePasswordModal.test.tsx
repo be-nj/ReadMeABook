@@ -57,10 +57,11 @@ describe('ChangePasswordModal', () => {
     const onClose = vi.fn();
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,
-      json: async () => ({ success: true }),
+      json: async () => ({ success: true, accessToken: 'fresh-access', refreshToken: 'fresh-refresh' }),
     });
     vi.stubGlobal('fetch', fetchMock);
     localStorage.setItem('accessToken', 'token');
+    localStorage.setItem('refreshToken', 'old-refresh');
 
     render(<ChangePasswordModal isOpen onClose={onClose} />);
 
@@ -87,6 +88,9 @@ describe('ChangePasswordModal', () => {
     );
 
     expect(screen.getByText('Password changed successfully!')).toBeInTheDocument();
+    // The change ended every earlier session, this device's old tokens included
+    expect(localStorage.getItem('accessToken')).toBe('fresh-access');
+    expect(localStorage.getItem('refreshToken')).toBe('fresh-refresh');
 
     act(() => {
       vi.advanceTimersByTime(2000);
