@@ -167,6 +167,7 @@ export const saveTabSettings = async (
             // No JSON body: saved, nothing to warn about
           }
         });
+        void mutate('/api/shelves'); // the library selects on every page (useShelves)
         void mutate(PROVIDERS_KEY); // the pages' Explicit mark flag (#542)
       }
       break;

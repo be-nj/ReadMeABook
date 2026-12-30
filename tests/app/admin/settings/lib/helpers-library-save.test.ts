@@ -19,6 +19,15 @@ const save = () => saveTabSettings('library', settings as never, [], []);
 describe('saveTabSettings: libraries', () => {
   beforeEach(() => vi.clearAllMocks());
 
+  it('refreshes the library selects of the other pages, after a successful save only', async () => {
+    fetchWithAuthMock.mockImplementation(async (url: string) => ({ ok: !url.endsWith('/audiobookshelf'), json: async () => ({}) }));
+    await expect(save()).rejects.toThrow();
+    expect(mutateMock).not.toHaveBeenCalled();
+    fetchWithAuthMock.mockResolvedValue({ ok: true, json: async () => ({}) });
+    await save();
+    expect(mutateMock).toHaveBeenCalledWith('/api/shelves');
+  });
+
   it('passes on the warnings of a successful save', async () => {
     fetchWithAuthMock.mockResolvedValue({ ok: true, json: async () => ({ success: true, warnings: ['Same folder twice.'] }) });
     expect(await save()).toEqual({ warnings: ['Same folder twice.'] });
