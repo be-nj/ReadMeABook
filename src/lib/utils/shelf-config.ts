@@ -9,13 +9,12 @@
 import path from 'path';
 import type { Shelf, ShelfAudience } from '@/lib/services/config.service';
 import { DEFAULT_AUDIBLE_REGION } from '@/lib/types/audible';
+import { readStoredList, storedMediaPath } from '@/lib/utils/shelf-media-path';
 import { languageForRegions, normalizeShelfRegions } from '@/lib/utils/shelf-regions';
 
 const parseList = (raw: string | null | undefined): unknown[] => {
-  if (!raw) return [];
   try {
-    const parsed: unknown = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
+    return readStoredList(raw);
   } catch {
     return [];
   }
@@ -37,7 +36,7 @@ export function normalizeShelf(raw: unknown): Shelf | null {
     audience,
     region: regions[0] ?? '',
     regions,
-    mediaPath: typeof s.mediaPath === 'string' ? s.mediaPath.trim() : '',
+    mediaPath: storedMediaPath(s),
     isPrimary: s.isPrimary === true,
     ...(typeof s.name === 'string' && s.name.trim() ? { name: s.name.trim() } : {}),
   };

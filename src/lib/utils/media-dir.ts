@@ -4,6 +4,7 @@
  */
 
 import { prisma } from '../db';
+import { readStoredList, storedMediaPath } from './shelf-media-path';
 
 /** Fallback used when neither the `media_dir` setting nor MEDIA_DIR is set. */
 export const DEFAULT_MEDIA_DIR = '/media/audiobooks';
@@ -22,12 +23,7 @@ export async function getMediaDir(): Promise<string> {
 
 /** The distinct media folders in an `audiobookshelf.shelves` value; throws when it is not a JSON list. */
 export function parseShelfMediaDirs(raw: string | null | undefined): string[] {
-  if (!raw) return [];
-  const shelves: unknown = JSON.parse(raw);
-  if (!Array.isArray(shelves)) throw new Error('audiobookshelf.shelves is not a list');
-  const dirs = shelves
-    .map((shelf) => (shelf as { mediaPath?: unknown } | null)?.mediaPath)
-    .filter((dir): dir is string => typeof dir === 'string' && dir.trim() !== '');
+  const dirs = readStoredList(raw).map(storedMediaPath).filter((dir) => dir !== '');
   return [...new Set(dirs)];
 }
 

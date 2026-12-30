@@ -10,13 +10,12 @@
 
 import React, { useEffect, useState } from 'react';
 import { fetchWithAuth } from '@/lib/utils/api';
+import type { ShelfSummary } from '@/lib/hooks/useAudiobooks';
 import type { ShelfChoice } from '@/lib/hooks/useRequests';
+import type { ShelfAudience } from '@/lib/services/config.service';
+import { isAudienceDowngrade } from '@/lib/utils/shelf-router';
 
-type ShelfOption = { libraryId: string; label: string; audience: string };
-
-// Audience tiers: filing into a shelf for a younger audience than the book is a "downgrade" (e.g. an
-// adult title into a kids library), blocked unless an admin forces it.
-const AUDIENCE_RANK: Record<string, number> = { kids: 0, teen: 1, adult: 2 };
+type ShelfOption = Pick<ShelfSummary, 'libraryId' | 'label' | 'audience'>;
 
 interface ShelfChoiceInput {
   asin: string;
@@ -33,7 +32,7 @@ export function useShelfChoice({ asin, region, enabled, isAdmin }: ShelfChoiceIn
   // Only a shelf the user picked is sent; an untouched preselection leaves the routing to the server
   const [touched, setTouched] = useState(false);
   // Detected audience of the book itself (from the routing preview) + admin force.
-  const [bookAudience, setBookAudience] = useState('adult');
+  const [bookAudience, setBookAudience] = useState<ShelfAudience>('adult');
   const [force, setForce] = useState(false);
   // The server's reason for refusing the chosen shelf (e.g. the audience could not be looked up)
   const [refusal, setRefusal] = useState<string | null>(null);
@@ -72,8 +71,8 @@ export function useShelfChoice({ asin, region, enabled, isAdmin }: ShelfChoiceIn
   }, [enabled, asin, region]);
 
   const selectedAudience = options.find((s) => s.libraryId === selected)?.audience;
-  const isDowngrade =
-    touched && !!selectedAudience && (!!refusal || AUDIENCE_RANK[selectedAudience] < (AUDIENCE_RANK[bookAudience] ?? 2));
+  // A library for a younger audience than the book is blocked unless an admin forces it
+  const isDowngrade = touched && !!selectedAudience && (!!refusal || isAudienceDowngrade(bookAudience, selectedAudience));
 
   // Sent with a request (plain or from Interactive Search) and with a manual import
   const choice: ShelfChoice | undefined = touched && selectedAudience

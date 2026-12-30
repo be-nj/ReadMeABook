@@ -112,9 +112,9 @@ decisions.
 1. **Multi-library owned sync (read-side).** `library_id` → list; sync all;
    rows tagged with `plex_library_id`; ownership union. Small, additive, fixes
    the false-"not owned" bug for any multi-library user. No region change.
-2. **Region per Language / multi-region search (ADR-0002).** Region moves from
-   global scalar to per-Language; interactive search runs one region with a
-   language filter.
+2. **Region per Language / multi-region search (ADR-0002).** Every Shelf has
+   its own Audible stores (`regions`, home store first; it sets the language). A
+   search asks the stores of one Shelf in parallel; `audible.region` is the fallback.
 3. **Shelf routing for requests (write-side).** Routing as a pure function;
    request-dialog override; per-Shelf media path + ABS scan trigger.
 

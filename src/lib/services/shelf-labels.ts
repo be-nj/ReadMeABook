@@ -6,7 +6,7 @@
  * shelf's libraryId. Best-effort — on any failure the id is the label.
  */
 
-import type { Shelf } from '@/lib/services/config.service';
+import type { Shelf, ShelfAudience } from '@/lib/services/config.service';
 import { absRequest } from '@/lib/services/audiobookshelf/api';
 import { shelfRegions } from '@/lib/utils/shelf-regions';
 
@@ -33,7 +33,7 @@ export interface ShelfSummary {
   libraryId: string;
   label: string;
   language: string;
-  audience: string;
+  audience: ShelfAudience;
   regions: string[];
   isPrimary: boolean;
 }

@@ -10,6 +10,7 @@ import {
 
 const shelf = (over: Record<string, unknown> = {}) =>
   normalizeShelf({ libraryId: 'lib-a', regions: ['de'], audience: 'adult', mediaPath: '/media/a', ...over })!;
+import { parseShelfMediaDirs } from '@/lib/utils/media-dir';
 
 describe('normalizeShelf', () => {
   it('derives the language from the home store, whatever language was sent', () => {
@@ -98,5 +99,13 @@ describe('shelfConfigWarnings', () => {
     const second = shelf({ libraryId: 'lib-b', mediaPath: '/media/b' });
     expect(shelfConfigWarnings([shelf(), second])).toEqual([expect.stringMatching(/New books go to "lib-a"/)]);
     expect(shelfConfigWarnings([shelf(), { ...second, isPrimary: true }])).toEqual([expect.stringMatching(/New books go to "lib-b"/)]);
+  });
+});
+
+describe('parseShelfMediaDirs', () => {
+  it('reads a media folder the way getShelves() does, and refuses a value that is no list', () => {
+    const raw = JSON.stringify([{ libraryId: 'lib-a', mediaPath: ' /books/a ' }, { libraryId: 'lib-b', mediaPath: '/books/a' }, null]);
+    expect(parseShelfMediaDirs(raw)).toEqual(parseStoredShelves(raw).slice(0, 1).map((s) => s.mediaPath));
+    expect(() => parseShelfMediaDirs('{}')).toThrow('not a list');
   });
 });

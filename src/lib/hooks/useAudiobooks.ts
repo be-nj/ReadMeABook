@@ -9,6 +9,7 @@ import { useRef, useEffect, useCallback, useState } from 'react';
 import useSWR from 'swr';
 import useSWRInfinite from 'swr/infinite';
 import { authenticatedFetcher } from '@/lib/utils/api';
+import type { ShelfSummary } from '@/lib/services/shelf-labels';
 import { searchQueryString, type SearchFilters } from '@/lib/utils/search-filters';
 
 export interface Audiobook {
@@ -201,14 +202,7 @@ export function useAudiobookDetails(
   };
 }
 
-export interface ShelfSummary {
-  libraryId: string;
-  label: string;
-  language: string;
-  audience: string;
-  regions: string[];
-  isPrimary: boolean;
-}
+export type { ShelfSummary };
 
 /** Configured shelves with display labels (GET /api/shelves). */
 export function useShelves() {

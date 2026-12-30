@@ -4,6 +4,7 @@
  */
 
 import type { RequesterTagWarnings } from '@/lib/services/audiobookshelf/requester-tag-users';
+import type { Shelf, ShelfAudience } from '@/lib/services/config.service';
 import type { FilePlacement, LinkFallbackNote } from '@/lib/utils/library-placement';
 import type { IndexerServerType } from '@/lib/utils/indexer-server-type';
 
@@ -38,29 +39,11 @@ export interface PlexSettings {
   triggerScanAfterImport: boolean;
 }
 
+export type { Shelf, ShelfAudience };
+
 /**
  * Audiobookshelf library configuration
  */
-export type ShelfAudience = 'kids' | 'teen' | 'adult';
-
-/**
- * A configured shelf: one Audiobookshelf library plus the routing axes and the
- * media output path requests are organised into. (Region is handled with the
- * multi-region search work; language drives routing here.)
- */
-export interface Shelf {
-  libraryId: string;
-  /** Home Audible store (= regions[0]); mirror kept for older readers. */
-  region: string;
-  /** Audible stores searched for this shelf, home store first (e.g. en: us + uk). */
-  regions: string[];
-  /** Language code, derived from the home store; drives request routing. */
-  language: string;
-  audience: ShelfAudience;
-  mediaPath: string;
-  isPrimary?: boolean;
-}
-
 export interface AudiobookshelfSettings {
   serverUrl: string;
   apiToken: string;
