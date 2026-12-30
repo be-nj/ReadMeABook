@@ -76,7 +76,7 @@ export default function SearchPage() {
   const filtered = hasSearchFilters(debouncedFilters);
   const searched = describeSearch(debouncedQuery, debouncedFilters);
 
-  const { results, totalResults, hasMore, isLoading, isLoadingMore, loadMore, filterLanguage, hiddenCount, failedRegions, isRetrying, retry } = useSearch(debouncedQuery, debouncedFilters, { shelf: effectiveShelf });
+  const { results, totalResults, hasMore, isLoading, isLoadingMore, loadMore, filterLanguage, hiddenCount, failedRegions, noStoreAnswered, isRetrying, retry } = useSearch(debouncedQuery, debouncedFilters, { shelf: effectiveShelf });
 
   // Filter out available titles when hideAvailable is enabled
   const filteredResults = useMemo(
@@ -214,10 +214,10 @@ export default function SearchPage() {
             </div>
 
             <LanguageHiddenNote hiddenCount={hiddenCount} />
-            <MissingStoresNote regions={failedRegions} isRetrying={isRetrying} onRetry={retry} />
+            <MissingStoresNote regions={failedRegions} noStoreAnswered={noStoreAnswered} isRetrying={isRetrying} onRetry={retry} />
 
             {/* Results Grid */}
-            {!(awaitingMore && !isLoadingMore) && !allLoadedAvailable && (
+            {!(awaitingMore && !isLoadingMore) && !allLoadedAvailable && !(noStoreAnswered && results.length === 0) && (
               <AudiobookGrid
                 audiobooks={filteredResults}
                 isLoading={isLoading || awaitingMore}

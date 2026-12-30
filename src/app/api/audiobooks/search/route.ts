@@ -156,6 +156,8 @@ export async function GET(request: NextRequest) {
       regions: perRegion.map((r) => r.region),
       shelf,
       ...(failedRegions.length > 0 && { failedRegions }),
+      // Nothing found because no store answered, which is not "no results"
+      ...(failedNow.length === perRegion.length && { noStoreAnswered: true }),
       // Only while the admin language filter is on: a page can then be empty with hasMore
       ...(results.languageFilter && {
         hiddenCount: results.languageFilter.hiddenCount,

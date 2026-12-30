@@ -163,6 +163,24 @@ describe('series search page', () => {
 });
 
 describe('search page: a store that does not answer', () => {
+  it.each(['no store answers', 'the request fails'])('%s: says so with Try again, not "No results found"', async (reason) => {
+    let answers = false;
+    api.fetcher = async (url) => {
+      if (!url.startsWith('/api/audiobooks/search')) return {};
+      if (answers) return { success: true, results: [{ asin: 'B0PAGE0001' }], totalResults: 1, hasMore: false };
+      if (reason === 'the request fails') throw new Error('500');
+      return { success: true, results: [], totalResults: 0, hasMore: false, noStoreAnswered: true };
+    };
+    await search(`silent ${reason}`);
+    await waitFor(() => expect(screen.getByText(/got no answer from Audible/)).toBeInTheDocument());
+    expect(screen.queryByText(/No results found/)).not.toBeInTheDocument();
+
+    answers = true;
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(screen.getByText('B0PAGE0001')).toBeInTheDocument());
+    expect(screen.queryByText(/got no answer/)).not.toBeInTheDocument();
+  });
+
   it('is named, stays out of the next page, and Try again repeats the search', async () => {
     const urls: string[] = [];
     let ukAnswers = false;

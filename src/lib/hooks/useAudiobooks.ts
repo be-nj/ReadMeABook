@@ -165,7 +165,9 @@ export function useSearch(query: string, filters: SearchFilters = {}, scope: Sea
     error,
     /** Audible stores whose books are missing because they did not answer */
     failedRegions: (data?.[data.length - 1]?.failedRegions ?? []) as string[],
-    isRetrying: !!data && isValidating,
+    /** The last page has no books because the search failed or no store answered */
+    noStoreAnswered: !!error || data?.[data.length - 1]?.noStoreAnswered === true,
+    isRetrying: (!!data || !!error) && isValidating,
     retry,
     /** Set only while the admin language filter is on */
     filterLanguage,

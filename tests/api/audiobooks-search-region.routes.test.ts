@@ -199,12 +199,13 @@ describe('Audiobooks search route — region resolution', () => {
       const payload = await (await callSearch('http://app/api/audiobooks/search?q=test&page=1&without=uk')).json();
       expect(payload.results).toHaveLength(2);
       expect(payload).not.toHaveProperty('failedRegions');
+      expect(payload).not.toHaveProperty('noStoreAnswered');
     });
 
-    it('when none answers, all are searched patiently and the answer is the one of a single store', async () => {
+    it('when none answers, all are searched patiently and the answer says so', async () => {
       answer({ us: nothing, uk: nothing });
       const payload = await (await callSearch('http://app/api/audiobooks/search?q=test')).json();
-      expect(payload).toMatchObject({ success: true, results: [], hasMore: false });
+      expect(payload).toMatchObject({ success: true, results: [], hasMore: false, noStoreAnswered: true });
       expect(payload).not.toHaveProperty('failedRegions');
       expect(searches).toEqual([['us', true], ['uk', true], ['us', false], ['uk', false]]);
     });
