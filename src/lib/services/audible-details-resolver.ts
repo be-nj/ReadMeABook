@@ -10,6 +10,7 @@
  */
 
 import { getAudibleService, type AudibleAudiobook } from '@/lib/integrations/audible.service';
+import { runDetailsLookup } from '@/lib/integrations/audible-details-lookup';
 import { getConfigService } from '@/lib/services/config.service';
 import { AUDIBLE_REGIONS, DEFAULT_AUDIBLE_REGION, type AudibleRegion } from '@/lib/types/audible';
 import { allShelfRegions, asAudibleRegion, shelfRegions } from '@/lib/utils/shelf-regions';
@@ -43,9 +44,19 @@ async function getShelfRegions(): Promise<AudibleRegion[]> {
 /**
  * Fetch details for an ASIN, trying regions in order:
  * preferred (if given) → global service → each distinct shelf region.
- * Returns null only when every candidate region fails.
+ * A store that does not know the book leads to the next one; one that does not answer ends the
+ * lookup, which takes about 20 s at most (audible-details-lookup). Null: no store gave the book.
  */
 export async function resolveAudiobookDetails(
+  asin: string,
+  preferredRegion?: AudibleRegion,
+  options?: { fillSeries?: boolean },
+): Promise<ResolvedAudiobookDetails | null> {
+  return runDetailsLookup((lookup) => askStores(lookup, asin, preferredRegion, options));
+}
+
+async function askStores(
+  lookup: { readonly storeDown: boolean },
   asin: string,
   preferredRegion?: AudibleRegion,
   options?: { fillSeries?: boolean },
@@ -53,7 +64,7 @@ export async function resolveAudiobookDetails(
   const tried = new Set<string>();
 
   const attempt = async (region: AudibleRegion | undefined): Promise<ResolvedAudiobookDetails | null> => {
-    if (region && tried.has(region)) return null;
+    if (lookup.storeDown || (region && tried.has(region))) return null;
     const service = getAudibleService(region);
     const audiobook = options
       ? await service.getAudiobookDetails(asin, options)
@@ -90,6 +101,7 @@ export async function resolveAudiobookDetails(
     }
   }
 
+  if (lookup.storeDown) logger.warn(`Details lookup for ${asin} ended: a store did not answer`);
   return null;
 }
 

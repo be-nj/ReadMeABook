@@ -38,6 +38,7 @@ import {
   type CatalogFetchProfile,
   type CatalogSeriesEntry,
 } from './audible-series-fill';
+import { audnexusFetch, catalogFetch } from './audible-details-lookup';
 import { isLanguageFilterOn, type SearchLanguageFilterInfo } from './audible-language-filter';
 import {
   CATALOG_CATEGORY_LEVELS,
@@ -376,7 +377,7 @@ export class AudibleService {
 
         if (status === 503) encountered503 = true;
 
-        if (!isRetryable) {
+        if (!isRetryable || config.signal?.aborted) {
           throw error;
         }
 
@@ -413,7 +414,7 @@ export class AudibleService {
         const status = error.response?.status;
         const isRetryable = !status || status === 503 || status === 429 || status >= 500;
 
-        if (!isRetryable) {
+        if (!isRetryable || config.signal?.aborted) {
           throw error;
         }
 
@@ -745,14 +746,15 @@ export class AudibleService {
       const audnexusRegion = AUDIBLE_REGIONS[this.region].audnexusParam;
       logger.debug(`Fetching ASIN from Audnexus: ${asin} (region: ${audnexusRegion})`);
 
-      const response = await this.externalFetchWithRetry(
+      const response = await audnexusFetch((signal) => this.externalFetchWithRetry(
         `https://api.audnex.us/books/${asin}`,
         {
           params: { region: audnexusRegion },
           timeout: 10000,
           headers: { 'User-Agent': RMAB_USER_AGENT },
+          ...(signal && { signal }),
         },
-      );
+      ));
 
       const data = response.data;
 
@@ -814,12 +816,14 @@ export class AudibleService {
     profile: CatalogFetchProfile = DETAILS_FALLBACK_PROFILE,
   ): Promise<AudibleAudiobook | null> {
     try {
-      const { data: response } = await this.fetchWithRetry(
+      const load = (signal?: AbortSignal) => this.fetchWithRetry(
         `/1.0/catalog/products/${asin}`,
-        { params: { response_groups: CATALOG_RESPONSE_GROUPS }, ...catalogDeadline(profile) },
+        { params: { response_groups: CATALOG_RESPONSE_GROUPS }, ...(signal && { signal }), ...catalogDeadline(profile) },
         profile.maxRetries,
         this.apiClient,
       );
+      // A series fill has its own deadline and says nothing about whether the store knows the book
+      const { data: response } = await (profile.onFailure === 'throw' ? load() : catalogFetch(load));
 
       const envelope: CatalogProductResponse = response.data;
       const product = envelope.product;
