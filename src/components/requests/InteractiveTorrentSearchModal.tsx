@@ -583,6 +583,12 @@ export function InteractiveTorrentSearchModal({
                     )}
                   </div>
                 </div>
+
+                {replaceIssueId && (
+                  <p className="mt-3 rounded-xl bg-amber-50 dark:bg-amber-500/10 px-3.5 py-3 text-sm text-amber-900 dark:text-amber-200">
+                    The current recording is deleted before this one is downloaded. If the download or import fails, the book is gone until another release is imported.
+                  </p>
+                )}
               </div>
 
               {/* Confirm Actions */}
@@ -605,7 +611,7 @@ export function InteractiveTorrentSearchModal({
                       Downloading...
                     </span>
                   ) : (
-                    'Download'
+                    replaceIssueId ? 'Delete and download' : 'Download'
                   )}
                 </button>
               </div>

@@ -107,7 +107,7 @@ test('#571: a reported-issue Replace keeps the original requester', async ({ bro
     await expect(row).toBeVisible({ timeout: 120_000 });
     await settled(DIR, 'replace-search-1280');
     await row.getByRole('button', { name: 'Get', exact: true }).click();
-    const confirm = page.getByRole('button', { name: 'Download', exact: true });
+    const confirm = page.getByRole('button', { name: 'Delete and download', exact: true });
     await expect(confirm).toBeVisible();
     await settled(DIR, 'replace-confirm-1280');
     const resP = page.waitForResponse((r) => r.request().method() === 'POST' && new URL(r.url()).pathname === `/api/admin/reported-issues/${issueId}/replace`);

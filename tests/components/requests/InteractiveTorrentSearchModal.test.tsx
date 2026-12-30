@@ -177,6 +177,27 @@ describe('InteractiveTorrentSearchModal', () => {
     expect(onClose).toHaveBeenCalled();
   });
 
+  it.each([
+    ['warns that a replaced recording is deleted first', 'issue-1', true],
+    ['has no such warning for a normal pick', undefined, false],
+  ])('%s', async (_label, replaceIssueId, warned) => {
+    searchByAudiobookMock.mockResolvedValueOnce([baseResult]);
+    const { InteractiveTorrentSearchModal } = await import('@/components/requests/InteractiveTorrentSearchModal');
+    render(
+      <InteractiveTorrentSearchModal
+        isOpen={true}
+        onClose={vi.fn()}
+        audiobook={{ title: 'Test Book', author: 'Test Author' }}
+        replaceIssueId={replaceIssueId}
+      />
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Get' }));
+    await screen.findByText('This will start the download');
+    expect(screen.queryAllByText(/current recording is deleted before this one is downloaded/)).toHaveLength(warned ? 1 : 0);
+    expect(screen.queryAllByRole('button', { name: 'Delete and download' })).toHaveLength(warned ? 1 : 0);
+    expect(replaceWithTorrentMock).not.toHaveBeenCalled();
+  });
+
   it('uses a custom title when pressing Enter', async () => {
     searchByRequestMock.mockResolvedValueOnce([]);
     searchByRequestMock.mockResolvedValueOnce([]);
