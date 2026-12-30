@@ -15,9 +15,11 @@ vi.mock('@/lib/services/audible-details-resolver', async (importOriginal) => {
   return { ...actual, resolveAudiobookDetails: resolveMock };
 });
 
+vi.mock('@/lib/middleware/auth', () => ({ getOptionalAuthUser: async () => ({ id: 'user-1' }) }));
+
 async function callDetails(url: string, asin = 'B0TESTASN1') {
   const { GET } = await import('@/app/api/audiobooks/[asin]/route');
-  return GET({ nextUrl: new URL(url) } as any, { params: Promise.resolve({ asin }) });
+  return GET({ nextUrl: new URL(url), headers: new Headers() } as any, { params: Promise.resolve({ asin }) });
 }
 
 describe('Audiobook details route — region', () => {
@@ -34,13 +36,13 @@ describe('Audiobook details route — region', () => {
     const response = await callDetails('http://app/api/audiobooks/B0TESTASN1?region=us');
     const payload = await response.json();
 
-    expect(resolveMock).toHaveBeenCalledWith('B0TESTASN1', 'us');
+    expect(resolveMock).toHaveBeenCalledWith('B0TESTASN1', 'us', undefined, { askShelfStores: true });
     expect(payload).toEqual(expect.objectContaining({ success: true, region: 'us', audibleBaseUrl: 'https://www.audible.com' }));
   });
 
   it('drops an unknown region param', async () => {
     await callDetails('http://app/api/audiobooks/B0TESTASN1?region=mars');
-    expect(resolveMock).toHaveBeenCalledWith('B0TESTASN1', undefined);
+    expect(resolveMock).toHaveBeenCalledWith('B0TESTASN1', undefined, undefined, { askShelfStores: true });
   });
 
   it('returns 404 when no region resolves the ASIN', async () => {

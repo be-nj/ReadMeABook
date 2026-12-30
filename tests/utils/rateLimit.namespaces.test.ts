@@ -41,6 +41,8 @@ describe('rate limiter namespaces', () => {
       'api-token-create': { limit: 10, windowMs: 60_000, maxEntries: 10_000 },
       'api-token-revoke': { limit: 20, windowMs: 60_000, maxEntries: 10_000 },
       'password-change': { limit: 10, windowMs: 900_000, maxEntries: 10_000 },
+      'audible-public-address': { limit: 60, windowMs: 600_000, maxEntries: 10_000 },
+      'audible-public-total': { limit: 300, windowMs: 600_000, maxEntries: 1 },
     });
   });
 

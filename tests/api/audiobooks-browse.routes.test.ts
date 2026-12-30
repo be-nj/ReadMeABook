@@ -190,7 +190,7 @@ describe('Audiobooks browse routes', () => {
     audibleServiceMock.getAudiobookDetails.mockResolvedValue({ asin: 'ASIN123456', title: 'Title' });
     const { GET } = await import('@/app/api/audiobooks/[asin]/route');
 
-    const response = await GET({} as any, { params: Promise.resolve({ asin: 'ASIN123456' }) });
+    const response = await GET({ headers: new Headers() } as any, { params: Promise.resolve({ asin: 'ASIN123456' }) });
     const payload = await response.json();
 
     expect(payload.success).toBe(true);
@@ -211,7 +211,7 @@ describe('Audiobooks browse routes', () => {
     audibleServiceMock.getAudiobookDetails.mockResolvedValue(null);
     const { GET } = await import('@/app/api/audiobooks/[asin]/route');
 
-    const response = await GET({} as any, { params: Promise.resolve({ asin: 'ASIN123456' }) });
+    const response = await GET({ headers: new Headers() } as any, { params: Promise.resolve({ asin: 'ASIN123456' }) });
     const payload = await response.json();
 
     expect(response.status).toBe(404);
@@ -222,7 +222,7 @@ describe('Audiobooks browse routes', () => {
     audibleServiceMock.getAudiobookDetails.mockRejectedValue(new Error('fail'));
     const { GET } = await import('@/app/api/audiobooks/[asin]/route');
 
-    const response = await GET({} as any, { params: Promise.resolve({ asin: 'ASIN123456' }) });
+    const response = await GET({ headers: new Headers() } as any, { params: Promise.resolve({ asin: 'ASIN123456' }) });
     const payload = await response.json();
 
     expect(response.status).toBe(500);

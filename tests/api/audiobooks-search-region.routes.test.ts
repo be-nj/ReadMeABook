@@ -46,7 +46,7 @@ vi.mock('@/lib/middleware/auth', () => ({
 
 async function callSearch(url: string) {
   const { GET } = await import('@/app/api/audiobooks/search/route');
-  return GET({ nextUrl: new URL(url) } as any);
+  return GET({ nextUrl: new URL(url), headers: new Headers() } as any);
 }
 
 describe('Audiobooks search route — region resolution', () => {

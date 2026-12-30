@@ -159,6 +159,7 @@ Handles authentication and authorization: Multiple auth providers (Plex OAuth, O
 | `signin-known-browser` | sha256(user id, slot); slot = first byte of the recomputed MAC mod 4 | 10 / 15 min | 2,000 |
 | `register-address` | client address key | 5 / 1 h | 10,000 |
 | `token-login` | client address key | 10 / 15 min | 10,000 |
+| `audible-public-address` / `audible-public-total` | client address key / one key for all ([audible.md](../../integrations/audible.md)) | 60 / 300 per 10 min | 10,000 / 1 |
 | `password-change` | user id | 10 / 15 min | 10,000 |
 | `api-token-create` / `api-token-revoke` | user id | 10 / 20 per min | 10,000 |
 

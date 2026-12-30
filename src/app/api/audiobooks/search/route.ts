@@ -10,7 +10,7 @@ import { deduplicateAndCollectGroups } from '@/lib/utils/deduplicate-audiobooks'
 import { editionsByCard } from '@/lib/utils/collapsed-card-editions';
 import { persistDedupGroups, collapseByExistingWorks } from '@/lib/services/works.service';
 import { detachVetoedAsins } from '@/lib/services/works-heal';
-import { getOptionalAuthUser } from '@/lib/middleware/auth';
+import { PUBLIC_STORE_LIMIT, publicAudibleAccess } from '@/lib/middleware/public-audible-access';
 import { RMABLogger } from '@/lib/utils/logger';
 import { annotateWithIgnoreStatus } from '@/lib/utils/ignored-audiobooks';
 import { getConfigService } from '@/lib/services/config.service';
@@ -56,7 +56,8 @@ async function resolveSearchRegions(
  * all four are trimmed (blank counts as absent), each filter at most SEARCH_FILTER_MAX_LENGTH characters.
  * A shelf's stores are searched in parallel and merged; every result carries the `region` it came
  * from (ASINs are store-specific). `failedRegions`: stores whose books are missing because they did not
- * answer; pass them as `without=uk,...` with the later pages.
+ * answer; pass them as `without=uk,...` with the later pages. Request details and ignore flags are added
+ * only for a checked account.
  */
 export async function GET(request: NextRequest) {
   try {
@@ -85,7 +86,14 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    const { regions, shelf } = await resolveSearchRegions(searchParams.get('region'), searchParams.get('shelf'));
+    // Optional caller (session or API token); without one the calls are limited and ask fewer stores
+    const access = await publicAudibleAccess(request);
+    if (access.refusal) return access.refusal;
+    const { userId } = access;
+
+    const { regions: scope, shelf } = await resolveSearchRegions(searchParams.get('region'), searchParams.get('shelf'));
+
+    const regions = userId ? scope : scope.slice(0, PUBLIC_STORE_LIMIT);
 
     // A store that failed on an earlier page stays out of the later ones: its first books would be missing
     const without = page > 1 ? (searchParams.get('without') ?? '').split(',') : [];
@@ -119,9 +127,6 @@ export async function GET(request: NextRequest) {
         hiddenCount: perRegion.reduce((sum, r) => sum + (r.languageFilter?.hiddenCount ?? 0), 0),
       },
     };
-
-    // Optional caller (session or API token): request details and ignore flags only for a checked account
-    const userId = (await getOptionalAuthUser(request))?.id;
 
     // Two-pass dedup: local title/narrator/duration matching first, then collapse
     // any remaining duplicates that the works table already knows are the same book

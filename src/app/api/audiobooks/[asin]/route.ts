@@ -4,6 +4,7 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server';
+import { publicAudibleAccess } from '@/lib/middleware/public-audible-access';
 import { parseAudibleRegion, resolveAudiobookDetails } from '@/lib/services/audible-details-resolver';
 import { RMABLogger } from '@/lib/utils/logger';
 
@@ -13,7 +14,8 @@ const logger = RMABLogger.create('API.Audiobooks.Details');
  * GET /api/audiobooks/[asin]?region=de
  * Get detailed information for a specific audiobook. ASINs are store-specific,
  * so the optional `region` (the one the ASIN came from) is tried first; the
- * resolver then falls back to the global region and every shelf region.
+ * resolver then falls back to the global region and, for a signed-in caller, every
+ * shelf region. Without a login the calls are limited (publicAudibleAccess).
  */
 export async function GET(
   request: NextRequest,
@@ -32,8 +34,11 @@ export async function GET(
       );
     }
 
+    const access = await publicAudibleAccess(request);
+    if (access.refusal) return access.refusal;
+
     const preferredRegion = parseAudibleRegion(request?.nextUrl?.searchParams?.get('region'));
-    const resolved = await resolveAudiobookDetails(asin, preferredRegion);
+    const resolved = await resolveAudiobookDetails(asin, preferredRegion, undefined, { askShelfStores: !!access.userId });
 
     if (!resolved) {
       return NextResponse.json(

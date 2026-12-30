@@ -43,7 +43,7 @@ async function getShelfRegions(): Promise<AudibleRegion[]> {
 
 /**
  * Fetch details for an ASIN, trying regions in order:
- * preferred (if given) → global service → each distinct shelf region.
+ * preferred (if given) → global service → each distinct shelf region (unless `askShelfStores: false`).
  * A store that does not know the book leads to the next one; one that does not answer ends the
  * lookup, which takes about 20 s at most (audible-details-lookup). Null: no store gave the book.
  */
@@ -51,12 +51,14 @@ export async function resolveAudiobookDetails(
   asin: string,
   preferredRegion?: AudibleRegion,
   options?: { fillSeries?: boolean },
+  { askShelfStores = true }: { askShelfStores?: boolean } = {},
 ): Promise<ResolvedAudiobookDetails | null> {
-  return runDetailsLookup((lookup) => askStores(lookup, asin, preferredRegion, options));
+  return runDetailsLookup((lookup) => askStores(lookup, askShelfStores, asin, preferredRegion, options));
 }
 
 async function askStores(
   lookup: { readonly storeDown: boolean },
+  askShelfStores: boolean,
   asin: string,
   preferredRegion?: AudibleRegion,
   options?: { fillSeries?: boolean },
@@ -93,7 +95,7 @@ async function askStores(
   const globalHit = await attempt(undefined);
   if (globalHit) return globalHit;
 
-  for (const region of await getShelfRegions()) {
+  for (const region of askShelfStores ? await getShelfRegions() : []) {
     const hit = await attempt(region);
     if (hit) {
       logger.info(`Resolved ${asin} via shelf region ${region} after global miss`);

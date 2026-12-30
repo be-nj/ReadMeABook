@@ -31,6 +31,9 @@ export const RATE_LIMITS = {
   'api-token-create': { limit: 10, windowMs: MINUTE_MS, maxEntries: 10_000 },
   'api-token-revoke': { limit: 20, windowMs: MINUTE_MS, maxEntries: 10_000 },
   'password-change': { limit: 10, windowMs: 15 * MINUTE_MS, maxEntries: 10_000 },
+  // Audible lookups without a login: per client address, and all of them together (one key)
+  'audible-public-address': { limit: 60, windowMs: 10 * MINUTE_MS, maxEntries: 10_000 },
+  'audible-public-total': { limit: 300, windowMs: 10 * MINUTE_MS, maxEntries: 1 },
 } as const;
 
 export type RateLimitNamespace = keyof typeof RATE_LIMITS;
