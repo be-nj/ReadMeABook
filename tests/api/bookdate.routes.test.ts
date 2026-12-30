@@ -16,6 +16,7 @@ const encryptionMock = vi.hoisted(() => ({
   decrypt: vi.fn((value: string) => value.replace('enc-', '')),
 }));
 const configServiceMock = vi.hoisted(() => ({
+  getShelves: async () => [],
   getBackendMode: vi.fn(),
 }));
 const jobQueueMock = vi.hoisted(() => ({

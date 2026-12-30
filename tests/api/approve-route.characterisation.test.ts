@@ -54,6 +54,7 @@ vi.mock('@/lib/db', () => {
   };
   return {
     prisma: {
+      configuration: { findUnique: vi.fn(async () => null) },
       request: {
         findFirst: vi.fn(find),
         findUnique: vi.fn(find),

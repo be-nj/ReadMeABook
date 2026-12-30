@@ -12,6 +12,7 @@ import { RMABLogger } from '@/lib/utils/logger';
 import { UNAPPROVED_STATUSES } from '@/lib/constants/request-statuses';
 import { audiobookToReport, type ReportMetadata } from '@/lib/services/reported-issue-book';
 import { getConfigService } from '@/lib/services/config.service';
+import { holdingShelfId } from '@/lib/services/holding-shelf';
 import { lookUpBookDetails } from '@/lib/services/request-book-details';
 import { configuredShelfOf, resolveShelfForSavedBook, shelfColumns } from '@/lib/services/request-shelf';
 import { ReportedIssueError } from '@/lib/services/reported-issue-error';
@@ -275,18 +276,8 @@ async function replacementShelf(book: {
   try {
     const shelves = await getConfigService().getShelves();
     if (shelves.length === 0 || configuredShelfOf(book, shelves)) return {};
-    const itemIds = [book.absItemId, book.plexGuid].filter((id): id is string => !!id);
-    const owner = await prisma.plexLibrary.findFirst({
-      where: {
-        plexLibraryId: { in: shelves.map((s) => s.libraryId) },
-        OR: [
-          ...(itemIds.length > 0 ? [{ plexGuid: { in: itemIds } }] : []),
-          ...(book.audibleAsin ? [{ asin: { equals: book.audibleAsin, mode: 'insensitive' as const } }] : []),
-        ],
-      },
-      select: { plexLibraryId: true },
-    });
-    const holder = owner ? { shelfLibraryId: owner.plexLibraryId } : null;
+    const holderId = await holdingShelfId(book, shelves);
+    const holder = holderId ? { shelfLibraryId: holderId } : null;
     const asin = book.audibleAsin;
     const shelf = await resolveShelfForSavedBook({
       asin: asin ?? '',

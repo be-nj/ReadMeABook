@@ -8,7 +8,7 @@ import path from 'path';
 import { prisma } from '../db';
 import { getFileOrganizer } from '../utils/file-organizer';
 import { resolveExistingPath } from '../utils/resolve-existing-path';
-import { importShelfOf, ShelfRemovedError } from '../services/request-shelf';
+import { importShelfOf, shelfColumns, ShelfSettingsError, ShelfStopError } from '../services/request-shelf';
 import { stopImport } from './organize-stop';
 import { RMABLogger } from '../utils/logger';
 import { getConfigService } from '../services/config.service';
@@ -257,7 +257,8 @@ export async function processOrganizeFiles(payload: OrganizeFilesPayload, run: I
 
     // Get file organizer, filing into this audiobook's routed shelf path when set
     // (multi-library); otherwise the global media_dir.
-    const shelf = await importShelfOf(audiobook);
+    const shelf = await importShelfOf(audiobook, { details: loadAudibleDetails });
+    if (shelf.shelfLibraryId && !audiobook.shelfLibraryId) await prisma.audiobook.update({ where: { id: audiobookId }, data: shelfColumns(shelf) });
     const organizer = await getFileOrganizer(shelf.shelfMediaPath);
     // The entry on disk: a client can report a name with a trailing space or dot the filesystem dropped
     const sourcePath = await resolveExistingPath(downloadPath).catch(() => downloadPath);
@@ -472,8 +473,8 @@ export async function processOrganizeFiles(payload: OrganizeFilesPayload, run: I
     // these fail once with a message telling the admin to re-run them.
     const isManualImport = !downloadHistoryId && typeof cleanupSource === 'boolean';
     const isClientDownload = !isManualImport;
-    // The library chosen for the book was removed: an admin decides where it goes
-    if (error instanceof ShelfRemovedError) return await stopImport(requestId, error.message, isManualImport, logger);
+    // The library chosen for the book was removed, or none matches it: an admin decides where it goes
+    if (error instanceof ShelfStopError) return await stopImport(requestId, error.message, isManualImport, logger);
     const detail = rawErrorMessage
       .replace(/^(File|Ebook) organization failed:\s*/, '')
       .replace(/[.\s]+$/, '');
@@ -512,6 +513,7 @@ export async function processOrganizeFiles(payload: OrganizeFilesPayload, run: I
     // Check if this is a retryable error (transient filesystem issues or no files found)
     // These errors may resolve on retry (e.g., files still being extracted, permissions being set)
     const isRetryableError =
+      error instanceof ShelfSettingsError || // Database briefly unavailable
       rawErrorMessage.includes('No audiobook files found') ||
       rawErrorMessage.includes('No ebook files found') ||  // Ebook equivalent of above
       rawErrorMessage.includes('ENOENT') || // File/directory not found
@@ -867,7 +869,10 @@ async function processEbookOrganization(
 
   // Get file organizer and ebook-specific template (falls back to audiobook template)
   // The ebook goes to the audiobook's shelf (multi-library), unless ebooks have a library of their own
-  const shelf = (await hasEbookLibrary()) ? null : await importShelfOf(book, { keepRemoved: true });
+  const shelf = (await hasEbookLibrary()) ? null : await importShelfOf(book, {
+    besideAudiobook: true,
+    details: createAudibleDetailsLoader(book.audibleAsin, { fillSeries: false }),
+  });
   const organizer = await getFileOrganizer(shelf?.shelfMediaPath);
   const ebookTemplateConfig = await prisma.configuration.findUnique({
     where: { key: 'ebook_path_template' },

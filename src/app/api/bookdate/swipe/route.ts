@@ -171,6 +171,7 @@ async function handler(req: AuthenticatedRequest) {
           asin: recommendation.audnexusAsin,
           title: recommendation.title,
           saved: audiobook,
+          recheckSaved: true,
           details: async () => routing,
         });
         const shelfFields = shelf?.ok ? shelfColumns(shelf) : {};

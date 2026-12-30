@@ -53,7 +53,7 @@ vi.mock('@/lib/services/job-queue.service', () => ({
 // Mock config service for indexer.skip_unreleased setting
 const configServiceGet = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/services/config.service', () => ({
-  getConfigService: () => ({ get: configServiceGet }),
+  getConfigService: () => ({ getShelves: async () => [], get: configServiceGet }),
 }));
 
 // Mock getSiblingAsins from works.service

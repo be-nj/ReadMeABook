@@ -82,6 +82,7 @@ describe('decideAutoReRequest', () => {
         OR: [
           { status: 'failed', errorMessage: { startsWith: 'Held before import:' } },
           { status: { in: ['failed', 'warn'] }, errorMessage: { startsWith: 'Library not set up any more:' } },
+          { status: { in: ['failed', 'warn'] }, errorMessage: { startsWith: 'No library chosen:' } },
         ],
       }),
     }));

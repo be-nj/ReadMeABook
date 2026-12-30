@@ -17,7 +17,7 @@ import { createPrismaMock } from '../helpers/prisma';
 const prismaMock = createPrismaMock();
 const libraryServiceMock = vi.hoisted(() => ({ triggerLibraryScan: vi.fn() }));
 const jobQueueMock = vi.hoisted(() => ({ addNotificationJob: vi.fn(() => Promise.resolve()) }));
-const configMock = vi.hoisted(() => ({ getBackendMode: vi.fn(), get: vi.fn() }));
+const configMock = vi.hoisted(() => ({ getShelves: async () => [], getBackendMode: vi.fn(), get: vi.fn() }));
 const audibleServiceMock = vi.hoisted(() => ({ getAudiobookDetails: vi.fn() }));
 // Real organizer for ebooks (temp library); the audiobook organize step is stubbed
 const organizerHolder = vi.hoisted(() => ({ media: '', temp: '', organize: vi.fn() }));

@@ -23,7 +23,7 @@ vi.mock('@/lib/utils/audiobook-matcher', () => ({ findPlexMatch: vi.fn().mockRes
 const jobQueue = vi.hoisted(() => ({ addSearchJob: vi.fn(), addNotificationJob: vi.fn() }));
 vi.mock('@/lib/services/job-queue.service', () => ({ getJobQueueService: () => jobQueue }));
 vi.mock('@/lib/services/config.service', () => ({
-  getConfigService: () => ({ get: vi.fn(async () => null), getAudibleRegion: vi.fn(async () => 'us') }),
+  getConfigService: () => ({ getShelves: async () => [], get: vi.fn(async () => null), getAudibleRegion: vi.fn(async () => 'us') }),
 }));
 vi.mock('@/lib/services/works.service', () => ({
   getSiblingAsins: vi.fn(async () => new Map()),

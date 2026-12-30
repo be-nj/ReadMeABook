@@ -9,10 +9,11 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server';
+import { COMPLETED_STATUSES } from '@/lib/constants/request-statuses';
 import { parseAudibleRegion, resolveAudiobookDetails } from '@/lib/services/audible-details-resolver';
 import { getConfigService } from '@/lib/services/config.service';
 import { selectShelf } from '@/lib/utils/shelf-router';
-import { configuredShelfOf } from '@/lib/services/request-shelf';
+import { configuredShelfOf, savedShelfSuits } from '@/lib/services/request-shelf';
 import { fetchLibraryNames, summarizeShelves } from '@/lib/services/shelf-labels';
 import { requireAuth } from '@/lib/middleware/auth';
 import { prisma } from '@/lib/db';
@@ -22,7 +23,7 @@ const logger = RMABLogger.create('API.Audiobooks.ShelfRoute');
 
 /**
  * GET /api/audiobooks/[asin]/shelf-route
- * `resolved` is the shelf saved on the book while it is configured, else the automatic match; server paths are not sent.
+ * `resolved` is the shelf saved on the book while it is configured and suits the book's audience, else the automatic match; server paths are not sent.
  */
 export async function GET(
   request: NextRequest,
@@ -56,15 +57,21 @@ export async function GET(
           return null;
         }
       };
-      const [details, names, book] = await Promise.all([
+      const [details, names, book, open] = await Promise.all([
         lookUp(),
         fetchLibraryNames(),
         prisma.audiobook.findFirst({ where: { audibleAsin: asin }, select: { shelfMediaPath: true, shelfLibraryId: true } }),
+        prisma.request.findFirst({
+          where: { audiobook: { audibleAsin: asin }, type: 'audiobook', deletedAt: null, status: { notIn: [...COMPLETED_STATUSES, 'cancelled', 'denied'] } },
+          select: { id: true },
+        }),
       ]);
 
       const route = selectShelf({ language: details?.language, primaryGenres: details?.primaryGenres }, shelves);
+      // As for a new request (request-shelf.ts: recheckSaved); an open request keeps its library
       const saved = configuredShelfOf(book, shelves);
-      const resolved = saved ?? route.shelf;
+      const keepSaved = saved && (open || shelves.length === 1 || savedShelfSuits(saved, details?.primaryGenres));
+      const resolved = keepSaved ? saved : route.shelf;
 
       return NextResponse.json({
         shelves: summarizeShelves(shelves, names),

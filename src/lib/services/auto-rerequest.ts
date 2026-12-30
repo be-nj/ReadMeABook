@@ -21,7 +21,7 @@ import { prisma } from '@/lib/db';
 import { RMABLogger } from '@/lib/utils/logger';
 import { EDITION_HELD_PREFIX, isHeldForEdition } from '@/lib/constants/edition-check';
 import { REMOVED_FROM_LIBRARY_MESSAGE } from '@/lib/constants/request-statuses';
-import { SHELF_REMOVED_PREFIX } from '@/lib/constants/shelf-removed';
+import { isShelfStop, SHELF_REMOVED_PREFIX, SHELF_UNDECIDED_PREFIX } from '@/lib/constants/shelf-removed';
 
 const logger = RMABLogger.create('AutoReRequest');
 
@@ -77,6 +77,7 @@ export async function heldForEditionSkip(asin: string): Promise<AutoReRequestSki
       OR: [
         { status: 'failed', errorMessage: { startsWith: EDITION_HELD_PREFIX } },
         { status: { in: ['failed', 'warn'] }, errorMessage: { startsWith: SHELF_REMOVED_PREFIX } },
+        { status: { in: ['failed', 'warn'] }, errorMessage: { startsWith: SHELF_UNDECIDED_PREFIX } },
       ],
       deletedAt: null,
     },
@@ -113,7 +114,7 @@ export async function decideAutoReRequest(
     };
   }
 
-  if (isHeldForEdition(existing) || existing.errorMessage?.startsWith(SHELF_REMOVED_PREFIX)) {
+  if (isHeldForEdition(existing) || isShelfStop(existing.errorMessage)) {
     logger.debug(`Not re-requesting request ${existing.id} ("${title}") automatically: its download is held before import`);
     return { skip: HELD_SKIP };
   }

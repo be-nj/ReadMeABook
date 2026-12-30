@@ -18,7 +18,7 @@ const prismaMock = createPrismaMock();
 const organizerMock = vi.hoisted(() => ({ organize: vi.fn(), organizeEbook: vi.fn() }));
 const clientJob = vi.hoisted(() => ({ path: '' }));
 const jobQueueMock = vi.hoisted(() => ({ addNotificationJob: vi.fn(() => Promise.resolve()) }));
-const configMock = vi.hoisted(() => ({ getBackendMode: vi.fn(), get: vi.fn() }));
+const configMock = vi.hoisted(() => ({ getShelves: async () => [], getBackendMode: vi.fn(), get: vi.fn() }));
 const postProcess = vi.hoisted(() => vi.fn(async () => undefined));
 // adm-zip builds its methods per instance: a thin wrapper lets a test make the Kindle
 // fixer's writeZip produce a truncated file

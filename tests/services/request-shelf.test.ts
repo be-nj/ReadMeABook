@@ -10,7 +10,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const getShelvesMock = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/services/config.service', () => ({ getConfigService: () => ({ getShelves: getShelvesMock }) }));
 
-import { resolveShelfForSavedBook } from '@/lib/services/request-shelf';
+import { resolveShelfForSavedBook, ShelfSettingsError } from '@/lib/services/request-shelf';
 
 const shelf = (libraryId: string, language: string, audience: string, region: string, mediaPath: string) =>
   ({ libraryId, language, audience, region, regions: [region], mediaPath, isPrimary: libraryId === 'en-lib' });
@@ -64,9 +64,32 @@ describe('resolveShelfForSavedBook', () => {
     expect(await resolveShelfForSavedBook(book)).toEqual(choose);
   });
 
-  it('a single shelf never asks: the book goes on as before', async () => {
+  it('a single shelf takes every book, whatever its language', async () => {
     getShelvesMock.mockResolvedValue([SHELVES[0]]);
-    expect(await resolveShelfForSavedBook(book)).toEqual({ ok: true, shelfMediaPath: null, shelfLibraryId: null });
+    expect(await resolveShelfForSavedBook(book)).toEqual(EN);
+  });
+
+  describe('a kids shelf saved on the book', () => {
+    const saved = { shelfMediaPath: '/m/kids', shelfLibraryId: 'kids-lib' };
+    const adult = { ...book, saved, details: async () => ({ language: 'german', primaryGenres: ['Krimis & Thriller'] }) };
+    const KIDS = { ok: true, shelfMediaPath: '/m/kids', shelfLibraryId: 'kids-lib' };
+
+    it('is not reused for a new request of an adult book', async () => {
+      expect(await resolveShelfForSavedBook({ ...adult, recheckSaved: true })).toEqual(DE);
+    });
+
+    it('is not reused either while the audience is unknown', async () => {
+      expect(await resolveShelfForSavedBook({ ...adult, details: async () => null, recheckSaved: true })).toMatchObject({ needsChoice: true });
+    });
+
+    it('is reused for a kids book', async () => {
+      const details = async () => ({ language: 'german', primaryGenres: ['Kinder-Hörbücher'] });
+      expect(await resolveShelfForSavedBook({ ...adult, details, recheckSaved: true })).toEqual(KIDS);
+    });
+
+    it('stays for the open request it was chosen for', async () => {
+      expect(await resolveShelfForSavedBook(adult)).toEqual(KIDS);
+    });
   });
 
   it('an unknown audience needs a force for a kids shelf, and the message says it is unknown', async () => {
@@ -75,12 +98,11 @@ describe('resolveShelfForSavedBook', () => {
     expect(await resolveShelfForSavedBook({ ...unknown, force: true })).toMatchObject({ ok: true, shelfLibraryId: 'kids-lib' });
   });
 
-  it('no shelves or unreadable shelves never fail the import', async () => {
-    const unrouted = { ok: true, shelfMediaPath: null, shelfLibraryId: null };
+  it('without shelves the book goes to the global folder; unreadable settings are an error, not "no shelves"', async () => {
     getShelvesMock.mockResolvedValue([]);
-    expect(await resolveShelfForSavedBook(book)).toEqual(unrouted);
+    expect(await resolveShelfForSavedBook(book)).toEqual({ ok: true, shelfMediaPath: null, shelfLibraryId: null });
     getShelvesMock.mockRejectedValue(new Error('db down'));
-    expect(await resolveShelfForSavedBook(book)).toEqual(unrouted);
+    await expect(resolveShelfForSavedBook(book)).rejects.toBeInstanceOf(ShelfSettingsError);
     expect(german).not.toHaveBeenCalled();
   });
 });

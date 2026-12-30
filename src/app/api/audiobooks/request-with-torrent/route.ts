@@ -164,6 +164,7 @@ export async function POST(request: NextRequest) {
         asin: audiobook.asin,
         title: audiobook.title,
         saved: audiobookRecord,
+        recheckSaved: true,
         details: async () => ({ language: bookLanguage, primaryGenres: bookGenres }),
         shelfOverride,
         force: forceShelfOverride === true && req.user.role === 'admin',

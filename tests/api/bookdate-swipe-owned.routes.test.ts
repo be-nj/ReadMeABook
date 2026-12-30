@@ -25,7 +25,7 @@ const jobQueueMock = vi.hoisted(() => ({
 vi.mock('@/lib/db', () => ({ prisma: prismaMock }));
 vi.mock('@/lib/middleware/auth', () => ({ requireAuth: requireAuthMock, requireAdmin: vi.fn() }));
 vi.mock('@/lib/integrations/audible.service', () => ({ getAudibleService: () => audibleServiceMock }));
-vi.mock('@/lib/services/config.service', () => ({ getConfigService: () => ({ get: configServiceGet }) }));
+vi.mock('@/lib/services/config.service', () => ({ getConfigService: () => ({ getShelves: async () => [], get: configServiceGet }) }));
 vi.mock('@/lib/services/job-queue.service', () => ({ getJobQueueService: () => jobQueueMock }));
 
 const ASIN = 'B0OWNED001';

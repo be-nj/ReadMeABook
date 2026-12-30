@@ -171,6 +171,7 @@ export async function createRequestForUser(
     asin: audiobook.asin,
     title: audiobook.title,
     saved: audiobookRecord,
+    recheckSaved: true,
     details: async () => ({ language: bookLanguage, primaryGenres: bookGenres }),
     shelfOverride,
     force: forceShelfOverride,

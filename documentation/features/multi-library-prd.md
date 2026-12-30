@@ -77,6 +77,16 @@ cells form a sparse matrix.
   `awaiting_approval`, also for auto-approved users, until an admin approves it
   with a library ([request-approval.md](../admin-features/request-approval.md)).
   Bulk Import refuses the row, Manual Import asks. One Shelf: every book goes there.
+- **Saved Shelf and new requests:** a kids or teen Shelf saved on a book is used for a
+  new request only when it suits the book's audience (`recheckSaved`); an open
+  request keeps its Shelf.
+- **Open request without a Shelf** (made before the Shelves were set up): routed at
+  import; none matches = the import stops with `No library chosen: …`. Picking a
+  release for one waits for an admin when none matches.
+- **Ebook of a book without a saved Shelf:** goes to the library that holds the
+  audiobook (`holding-shelf.ts`), else by language, else to `media_dir`.
+- **Settings can't be read:** `getShelves()` throws. A request reports the error, an
+  import is retried; nothing is filed into `media_dir` by default.
 - **Audience unknown** (Audible unreachable or no categories): a kids or teen Shelf
   needs an admin's Force; the message says the audience is unknown.
 - **Shelf removed while a request is open:** the import stops with

@@ -78,6 +78,7 @@ describe('processOrganizeFiles: File placement and metadata.opf', () => {
     prismaMock.downloadHistory.findFirst.mockResolvedValue(null);
     configMock.getBackendMode.mockResolvedValue('audiobookshelf');
     configMock.get.mockResolvedValue(null);
+    configMock.getShelves.mockResolvedValue([]);
   });
 
   it('absent settings are today\'s behaviour: copy, tags per the tagging key, no OPF, no backend read', async () => {
@@ -117,6 +118,24 @@ describe('processOrganizeFiles: File placement and metadata.opf', () => {
     expect(organizerMock.organize).not.toHaveBeenCalled();
     expect(guardedWrites().at(-1)).toMatchObject({ status, errorMessage: expect.stringMatching(/^Library not set up any more: .*gone-lib/) });
     expect(blocklistMock.addAutoBlock).not.toHaveBeenCalled();
+  });
+
+  it('no library saved and none matches: waits for an admin, nothing is organized', async () => {
+    configMock.getShelves.mockResolvedValue([
+      { libraryId: 'en-lib', language: 'en', audience: 'adult', regions: ['us'], mediaPath: '/m/en', isPrimary: true },
+      { libraryId: 'de-lib', language: 'de', audience: 'adult', regions: ['de'], mediaPath: '/m/de' },
+    ]);
+    expect(await run()).toMatchObject({ success: false });
+    expect(organizerMock.organize).not.toHaveBeenCalled();
+    expect(guardedWrites().at(-1)).toMatchObject({ status: 'warn', errorMessage: expect.stringMatching(/^No library chosen: /) });
+  });
+
+  it('library settings that cannot be read: the import is retried, nothing is organized', async () => {
+    configMock.getShelves.mockRejectedValue(new Error('connection reset'));
+    prismaMock.request.findFirst.mockResolvedValue({ importAttempts: 0, maxImportRetries: 5 });
+    expect(await run()).toMatchObject({ success: false, attempts: 1 });
+    expect(organizerMock.organize).not.toHaveBeenCalled();
+    expect(prismaMock.request.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ status: 'awaiting_import' }) }));
   });
 
   it('Plex mode copies and never writes an OPF, whatever is stored', async () => {
@@ -268,6 +287,7 @@ describe('processOrganizeFiles: File placement and metadata.opf', () => {
 describe('processOrganizeFiles: edition check', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    configMock.getShelves.mockResolvedValue([]);
     prismaMock.request.updateMany.mockResolvedValue({ count: 1 });
     prismaMock.request.findUnique.mockResolvedValue({ id: 'req-1', type: 'audiobook', userId: 'u1', user: { plexUsername: 'tester' }, audiobook: { title: 'Book', author: 'Author' } });
     prismaMock.audiobook.findUnique.mockResolvedValue({ id: 'a1', title: 'Book', author: 'Author', narrator: 'N', year: 2020, series: 'S', coverArtUrl: null, audibleAsin: 'B0EDITION1' });

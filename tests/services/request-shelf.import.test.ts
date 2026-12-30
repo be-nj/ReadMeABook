@@ -14,7 +14,7 @@ const config = vi.hoisted(() => ({ getShelves: vi.fn(), getBackendMode: vi.fn(),
 vi.mock('@/lib/db', () => ({ prisma: prismaMock }));
 vi.mock('@/lib/services/config.service', () => ({ getConfigService: () => config }));
 
-const { importShelfOf, ShelfRemovedError, resolveShelfForSavedBook, shelfColumns } = await import('@/lib/services/request-shelf');
+const { importShelfOf, ShelfRemovedError, ShelfSettingsError, ShelfUndecidedError, resolveShelfForSavedBook, shelfColumns } = await import('@/lib/services/request-shelf');
 
 let root: string;
 const shelf = (libraryId: string, language: string, mediaPath: string) =>
@@ -47,19 +47,53 @@ describe('importShelfOf', () => {
     const refused = importShelfOf(saved);
     await expect(refused).rejects.toBeInstanceOf(ShelfRemovedError);
     await expect(refused).rejects.toThrow(/^Library not set up any more: .*"gone"/);
-    expect(await importShelfOf(saved, { keepRemoved: true })).toEqual(saved);
+    expect(await importShelfOf(saved, { besideAudiobook: true })).toEqual(saved);
   });
 
-  it('keeps the saved pair when there are no shelves or the settings cannot be read', async () => {
+  it('keeps the saved pair when there are no shelves, and fails when the settings cannot be read', async () => {
     const saved = { shelfLibraryId: 'gone', shelfMediaPath: '/m/gone' };
     config.getShelves.mockResolvedValue([]);
     expect(await importShelfOf(saved)).toEqual(saved);
     config.getShelves.mockRejectedValue(new Error('db down'));
-    expect(await importShelfOf(saved)).toEqual(saved);
+    await expect(importShelfOf(saved)).rejects.toBeInstanceOf(ShelfSettingsError);
+    await expect(importShelfOf({})).rejects.toBeInstanceOf(ShelfSettingsError);
   });
 
-  it('is none on Plex and for a book without a shelf', async () => {
+  describe('a book without a saved library (requested before the libraries were set up)', () => {
+    const book = { audibleAsin: 'B0OPENREQ1', title: 'Buch' };
+    const DE = { shelfLibraryId: 'de-lib', shelfMediaPath: path.join('placeholder') };
+    beforeEach(() => { DE.shelfMediaPath = path.join(root, 'media'); });
+
+    it('goes to the library that matches it', async () => {
+      const details = async () => ({ language: 'German', primaryGenres: ['Krimis & Thriller'] });
+      expect(await importShelfOf(book, { details })).toEqual(DE);
+    });
+
+    it('stops when none matches or the lookup finds nothing, instead of using the global folder', async () => {
+      await expect(importShelfOf(book, { details: async () => ({ language: 'French' }) })).rejects.toBeInstanceOf(ShelfUndecidedError);
+      await expect(importShelfOf(book)).rejects.toThrow(/^No library chosen: /);
+    });
+
+    it('goes to the only library', async () => {
+      config.getShelves.mockResolvedValue([shelf('en-lib', 'en', '/m/english')]);
+      expect(await importShelfOf(book)).toEqual({ shelfLibraryId: 'en-lib', shelfMediaPath: '/m/english' });
+    });
+
+    it('an ebook goes to the library that holds the audiobook, whatever the language says', async () => {
+      prismaMock.plexLibrary.findFirst.mockResolvedValue({ plexLibraryId: 'de-lib' });
+      expect(await importShelfOf(book, { besideAudiobook: true, details: async () => ({ language: 'English' }) })).toEqual(DE);
+      expect(prismaMock.plexLibrary.findFirst.mock.calls[0][0].where.plexLibraryId).toEqual({ in: ['en-lib', 'de-lib'] });
+    });
+
+    it('an ebook of a book in no library and with no match is still delivered', async () => {
+      prismaMock.plexLibrary.findFirst.mockResolvedValue(null);
+      expect(await importShelfOf(book, { besideAudiobook: true })).toEqual({ shelfLibraryId: null, shelfMediaPath: null });
+    });
+  });
+
+  it('is none on Plex and without libraries', async () => {
     const none = { shelfLibraryId: null, shelfMediaPath: null };
+    config.getShelves.mockResolvedValue([]);
     expect(await importShelfOf({})).toEqual(none);
     config.getBackendMode.mockResolvedValue('plex');
     expect(await importShelfOf({ shelfLibraryId: 'en-lib', shelfMediaPath: '/m/english' })).toEqual(none);

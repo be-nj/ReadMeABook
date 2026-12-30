@@ -109,6 +109,14 @@ describe('GET /api/audiobooks/[asin]/shelf-route', () => {
     expect((await (await callRoute('B00TEST001')).json()).resolved).toEqual({ libraryId: 'de-lib' });
   });
 
+  it('does not preselect a saved kids library for an adult book, unless its request is still open', async () => {
+    getShelvesMock.mockResolvedValue([...SHELVES, { libraryId: 'kids-lib', language: 'de', audience: 'kids', region: 'de', mediaPath: '/m/kids', isPrimary: false }]);
+    prismaMock.audiobook.findFirst.mockResolvedValue({ shelfLibraryId: 'kids-lib', shelfMediaPath: '/m/kids' });
+    expect((await (await callRoute('B00TEST001')).json()).resolved).toEqual({ libraryId: 'de-lib' });
+    prismaMock.request.findFirst.mockResolvedValue({ id: 'req-1' });
+    expect((await (await callRoute('B00TEST001')).json()).resolved).toEqual({ libraryId: 'kids-lib' });
+  });
+
   it('sends no server paths', async () => {
     expect(JSON.stringify(await (await callRoute('B00TEST001')).json())).not.toContain('/m/');
   });

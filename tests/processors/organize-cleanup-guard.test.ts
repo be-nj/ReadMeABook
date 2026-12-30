@@ -18,7 +18,7 @@ const organizerMock = vi.hoisted(() => ({ organize: vi.fn(), organizeEbook: vi.f
 const clientJob = vi.hoisted(() => ({ path: '' }));
 const libraryServiceMock = vi.hoisted(() => ({ triggerLibraryScan: vi.fn() }));
 const jobQueueMock = vi.hoisted(() => ({ addNotificationJob: vi.fn(() => Promise.resolve()) }));
-const configMock = vi.hoisted(() => ({ getBackendMode: vi.fn(), get: vi.fn() }));
+const configMock = vi.hoisted(() => ({ getShelves: async () => [], getBackendMode: vi.fn(), get: vi.fn() }));
 const formatCoercionMock = vi.hoisted(() => ({ coerceToPlexCompatible: vi.fn() }));
 const clientState = vi.hoisted(() => ({
   clients: [] as Array<Record<string, unknown>>,

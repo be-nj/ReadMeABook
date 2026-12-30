@@ -22,7 +22,7 @@ const audibleServiceMock = vi.hoisted(() => ({ getAudiobookDetails: vi.fn() }));
 vi.mock('@/lib/integrations/audible.service', () => ({ getAudibleService: () => audibleServiceMock }));
 const jobQueue = vi.hoisted(() => ({ addSearchJob: vi.fn(), addNotificationJob: vi.fn() }));
 vi.mock('@/lib/services/job-queue.service', () => ({ getJobQueueService: () => jobQueue }));
-vi.mock('@/lib/services/config.service', () => ({ getConfigService: () => ({ get: vi.fn(async () => null) }) }));
+vi.mock('@/lib/services/config.service', () => ({ getConfigService: () => ({ getShelves: async () => [], get: vi.fn(async () => null) }) }));
 vi.mock('@/lib/services/works.service', () => ({
   getSiblingAsins: vi.fn(async () => new Map()),
   seedAsin: vi.fn(async () => undefined),

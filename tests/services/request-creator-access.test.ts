@@ -31,7 +31,7 @@ vi.mock('@/lib/utils/audiobook-matcher', () => ({ findPlexMatch: findPlexMatchMo
 vi.mock('@/lib/integrations/audible.service', () => ({ getAudibleService: () => ({ getAudiobookDetails: async () => null }) }));
 vi.mock('@/lib/services/job-queue.service', () => ({ getJobQueueService: () => jobQueueMock }));
 vi.mock('@/lib/services/config.service', () => ({
-  getConfigService: () => ({ get: async (key: string) => (key === 'system.backend_mode' ? settings.backend : null) }),
+  getConfigService: () => ({ getShelves: async () => [], get: async (key: string) => (key === 'system.backend_mode' ? settings.backend : null) }),
 }));
 vi.mock('@/lib/services/audiobookshelf/requester-tags', () => ({ isRequesterTaggingOn: async () => settings.tagging }));
 vi.mock('@/lib/services/audiobookshelf/requester-tag-users', () => ({ loadRequesterTagMap: tagMapMock }));

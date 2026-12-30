@@ -95,11 +95,12 @@ describe('request-with-torrent: shelf routing', () => {
     expect(prismaMock.audiobook.create).toHaveBeenCalledWith({ data: expect.objectContaining({ shelfLibraryId: 'kids-lib' }) });
   });
 
-  it('no matching shelf or unreadable shelves: the request still goes through, unrouted', async () => {
+  it('no matching shelf: the request still goes through, unrouted; unreadable shelves: an error, no request', async () => {
     lookup.mockResolvedValue(details({ language: 'french' }));
     expect((await post()).status).toBe(201);
     getShelvesMock.mockRejectedValue(new Error('db down'));
-    expect((await post()).status).toBe(201);
+    expect((await post()).status).toBe(500);
+    expect(prismaMock.audiobook.create).toHaveBeenCalledTimes(1);
     for (const [{ data }] of prismaMock.audiobook.create.mock.calls) expect(data).not.toHaveProperty('shelfLibraryId');
   });
 });
