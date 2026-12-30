@@ -70,6 +70,8 @@ export interface IndexerServerSaved {
 export interface SaveTabResult {
   /** Indexers tab only */
   indexerServer?: IndexerServerSaved;
+  /** Library tab only: saved, but probably a mistake */
+  warnings?: string[];
 }
 
 /**
@@ -156,7 +158,15 @@ export const saveTabSettings = async (
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(settings.audiobookshelf),
-        }).then(res => throwUnlessOk(res, 'Failed to save Audiobookshelf settings'));
+        }).then(async res => {
+          await throwUnlessOk(res, 'Failed to save Audiobookshelf settings');
+          try {
+            const { warnings } = await res.json();
+            if (warnings?.length) result.warnings = warnings;
+          } catch {
+            // No JSON body: saved, nothing to warn about
+          }
+        });
         void mutate(PROVIDERS_KEY); // the pages' Explicit mark flag (#542)
       }
       break;

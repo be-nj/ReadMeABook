@@ -15,6 +15,7 @@ src/app/admin/settings/
 ├── page.tsx                      # Shell component (325 lines)
 ├── lib/
 │   ├── types.ts                  # Shared TypeScript interfaces
+│   ├── SaveMessage.tsx           # Result of a save, beside the Save button
 │   └── helpers.ts                # Business logic (206 lines)
 ├── hooks/
 │   ├── useSettings.ts            # Global settings hook
@@ -233,6 +234,7 @@ src/app/admin/settings/
 - Refused on save: one media path for two audiences. Saved with `warnings[]` in the answer (`shelfConfigWarnings`, `openRequestWarnings`): shared or nested media paths, two libraries with the same language and audience, open requests of a library whose audience got younger. A shelf's `name` (Audiobookshelf name) is stored for messages and for while the server doesn't answer
 - Older clients without `shelves`: `libraryIds` keeps the stored shelves' stores, audience and path; a sent `libraryId` becomes primary. No ids sent = shelves untouched. Nothing stored yet = only `library_ids`/`library_id` are written
 - UI: Save needs a passed connection test and complete shelves (`shelvesIncomplete()` in `settings/lib/helpers.ts`: at least one library, each with a store and a path); the hint names what is missing. A shelf not in the loaded list shows as "Unknown library (<id>)" and can be unticked
+- Result of a save (every tab with the page's Save button): beside the button (`SaveMessage`, `Message.savedFrom`), errors as `role="alert"`; on another tab it shows at the page's top. The answer's `warnings[]` follow a success in amber and stay (no 3 s timer). Connection tests and tabs with an own Save button still report at the top
 - Paths tab: changing the media directory moves every shelf whose path was the old one (same transaction). A download directory equal to a shelf's path → 400
 
 ## Filesystem Scan Trigger

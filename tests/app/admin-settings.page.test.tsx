@@ -204,6 +204,45 @@ describe('AdminSettings', () => {
     vi.useRealTimers();
   });
 
+  describe('the result of a save shows beside the Save button', () => {
+    const save = async () => {
+      fetchWithAuthMock.mockResolvedValue({ ok: true, json: async () => settingsFixture });
+      getTabValidationMock.mockReturnValue(true);
+      getTabsMock.mockReturnValue([{ id: 'library', label: 'Library', icon: 'L' }, { id: 'paths', label: 'Paths', icon: 'P' }]);
+      const { default: AdminSettings } = await import('@/app/admin/settings/page');
+      render(<AdminSettings />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Change Settings' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Save Settings' }));
+    };
+    const buttonRow = () => screen.getByRole('button', { name: 'Save Settings' }).parentElement!;
+
+    it('an error, announced and only there', async () => {
+      saveTabSettingsMock.mockRejectedValue(new Error('Library "Hills" needs a media output path'));
+      await save();
+      const alert = await screen.findByRole('alert');
+      expect(alert).toHaveTextContent('Library "Hills" needs a media output path');
+      expect(buttonRow()).toContainElement(alert);
+      expect(screen.getAllByText(/needs a media output path/)).toHaveLength(1);
+
+      // On another tab it moves to the page's top, so it is not taken for that tab's result
+      fireEvent.click(screen.getByRole('button', { name: /Paths/ }));
+      await screen.findByText('Paths Tab');
+      expect(buttonRow()).not.toContainElement(screen.getByText(/needs a media output path/));
+    });
+
+    it('warnings after a successful save, which stay on screen', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      saveTabSettingsMock.mockResolvedValue({ warnings: ['Two libraries use the same folder.'] });
+      await save();
+      const status = await screen.findByRole('status');
+      expect(buttonRow()).toContainElement(status);
+      expect(status).toHaveTextContent('Settings saved successfully!Saved, but please check:Two libraries use the same folder.');
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(screen.getByText('Two libraries use the same folder.')).toBeInTheDocument();
+      vi.useRealTimers();
+    });
+  });
+
   it('keeps a test-connection success on screen (it says what to do next)', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     fetchWithAuthMock.mockResolvedValue({ ok: true, json: async () => settingsFixture });

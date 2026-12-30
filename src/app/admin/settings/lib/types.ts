@@ -271,6 +271,10 @@ export interface Message {
   text: string;
   /** Clear the banner after 3 s (save confirmations). Unset: it stays until replaced, e.g. "… You can now save." */
   autoClear?: boolean;
+  /** Set on a save's result: the tab it was saved from, which shows it beside its Save button */
+  savedFrom?: SettingsTab;
+  /** Saved, but probably a mistake (sent by the server) */
+  warnings?: string[];
 }
 
 /**

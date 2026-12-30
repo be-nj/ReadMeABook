@@ -31,6 +31,7 @@ import { isIndexerLoadFailureMessage, SAVED_RELOAD_FAILED_TEXT, useConfiguredInd
 import { useSettingsTabUrlState } from './hooks/useSettingsTabUrlState';
 
 import { parseArrayToCommaSeparated, saveTabSettings, validateAuthSettings, getTabValidation, getTabs, pathsPlacementConflict, shelvesIncomplete, withSavedServerType, savedSnapshotOf } from './lib/helpers';
+import { SaveMessage } from './lib/SaveMessage';
 import { SERVER_TYPE_CHANGED_TEXT } from './tabs/IndexersTab/useIndexersSettings';
 
 // Saved while the indexer list was not loaded: nothing the admin could edit was lost (editing is locked)
@@ -120,11 +121,14 @@ function AdminSettingsContent() {
     }
   };
 
+  const setSaveMessage = (next: Message | null) => setMessage(next && { ...next, savedFrom: activeTab });
+
   /**
    * Saves settings for the currently active tab
    */
   const saveSettings = async () => {
     if (!settings) return;
+    const setMessage = setSaveMessage; // this tab shows them beside the Save button
 
     // Validate auth settings before saving
     if (activeTab === 'auth') {
@@ -139,7 +143,7 @@ function AdminSettingsContent() {
     setMessage(null);
 
     try {
-      const { indexerServer } = await saveTabSettings(activeTab, settings, configuredIndexers, flagConfigs, { indexerPlan: savePlan });
+      const { indexerServer, warnings } = await saveTabSettings(activeTab, settings, configuredIndexers, flagConfigs, { indexerPlan: savePlan });
       const connectionChanged =
         settings.prowlarr.url !== originalSettings?.prowlarr.url ||
         settings.prowlarr.apiKey !== originalSettings?.prowlarr.apiKey;
@@ -170,7 +174,7 @@ function AdminSettingsContent() {
         setMessage({ type: 'success', text: loadAttempted ? INDEXERS_NOT_LOADED_MESSAGE : INDEXERS_STILL_LOADING_MESSAGE });
         return;
       }
-      setMessage({ type: 'success', text: 'Settings saved successfully!', autoClear: true });
+      setMessage({ type: 'success', text: 'Settings saved successfully!', warnings, autoClear: !warnings });
     } catch (error) {
       setMessage({
         type: 'error',
@@ -247,7 +251,7 @@ function AdminSettingsContent() {
         </div>
 
         {/* Message Display */}
-        {message && (
+        {message && message.savedFrom !== activeTab && (
           <div
             className={`mb-6 p-4 rounded-lg ${
               message.type === 'success'
@@ -365,7 +369,7 @@ function AdminSettingsContent() {
 
           {/* Save Button (only for tabs that save through main page) */}
           {activeTab !== 'ebook' && activeTab !== 'bookdate' && activeTab !== 'notifications' && activeTab !== 'discord' && activeTab !== 'api' && (
-            <div className="mt-8 flex gap-4">
+            <div className="mt-8 flex flex-wrap items-start gap-4">
               <Button
                 onClick={saveSettings}
                 disabled={saving || !currentTabValidation || !hasUnsavedChanges}
@@ -384,6 +388,7 @@ function AdminSettingsContent() {
                         : 'Please test the connection before saving'}
                 </p>
               )}
+              {message?.savedFrom === activeTab && <SaveMessage message={message} />}
             </div>
           )}
         </div>
