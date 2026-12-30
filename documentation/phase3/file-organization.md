@@ -403,7 +403,7 @@ When user deletes and re-requests the same audiobook:
 - `media_dir` resolution shared via `src/lib/utils/media-dir.ts` (`media_dir` → `MEDIA_DIR` → `/media/audiobooks`).
 - Multi-library: each shelf's media folder (`audiobookshelf.shelves[].mediaPath`) counts as a media folder like `media_dir` in rules b/c, the request delete, hard links and the delivered-request link (`shelfMediaDirs`). An unreadable shelves setting refuses every delete.
 - Multi-library imports: audiobook and ebook go to the current media folder of the book's shelf (`importShelfOf`, `src/lib/services/request-shelf.ts`); without a shelf to `media_dir`.
-- A client's name with a trailing space or dot that the filesystem dropped is found by `resolveExistingPath` (`src/lib/utils/resolve-existing-path.ts`), for the import and for the cleanup of the download after it.
+- A client's name with a trailing space or dot that the filesystem dropped is found by `resolveExistingPath` (`src/lib/utils/resolve-existing-path.ts`), for the import and for the cleanup of the download after it. Only when the reported name itself ends that way, with equal case, and when exactly one entry matches; otherwise the path stays missing (import retry), so a similarly named download is never taken
 
 ### Download cleanup in a category RMAB did not create
 **Code:** `src/lib/processors/shared-category-cleanup.ts`
