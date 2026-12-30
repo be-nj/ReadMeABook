@@ -95,6 +95,16 @@ describe('request-with-torrent: shelf routing', () => {
     expect(prismaMock.audiobook.create).toHaveBeenCalledWith({ data: expect.objectContaining({ shelfLibraryId: 'kids-lib' }) });
   });
 
+  it('a pick no shelf matches waits for an admin, even for a user whose requests are approved automatically', async () => {
+    lookup.mockResolvedValue(details({ language: 'french' }));
+    expect((await post()).status).toBe(201);
+    expect(prismaMock.request.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ status: 'awaiting_approval', selectedTorrent: expect.objectContaining({ title: 'Torrent' }) }),
+    }));
+    expect(jobQueueMock.addDownloadJob).not.toHaveBeenCalled();
+    expect(jobQueueMock.addNotificationJob).toHaveBeenCalledWith('request_pending_approval', 'req-1', 'Buch', 'Autor', 'user');
+  });
+
   it('no matching shelf: the request still goes through, unrouted; unreadable shelves: an error, no request', async () => {
     lookup.mockResolvedValue(details({ language: 'french' }));
     expect((await post()).status).toBe(201);
