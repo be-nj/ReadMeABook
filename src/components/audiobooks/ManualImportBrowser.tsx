@@ -19,6 +19,7 @@ import type { ShelfChoice } from '@/lib/hooks/useRequests';
 import { FolderArrowDownIcon, XMarkIcon } from '@heroicons/react/24/outline';
 import { RootEntry, DirectoryEntry, AudioFileEntry, SlideDirection } from './manual-import/types';
 import { BrowsePhase } from './manual-import/BrowsePhase';
+import { ImportLibraryField, useImportLibrary } from './manual-import/ImportLibraryField';
 import { ConfirmPhase } from './manual-import/ConfirmPhase';
 
 interface ManualImportBrowserProps {
@@ -35,6 +36,8 @@ interface ManualImportBrowserProps {
   };
   /** Shelf chosen in the details modal (audiobook import, multi-library) */
   shelfChoice?: ShelfChoice;
+  /** The library the details modal showed, picked or not */
+  shownShelf?: string;
   /** 'ebook' when opened from an ebook request: lists and imports ebook files for that request. */
   requestType?: 'audiobook' | 'ebook';
   /** The ebook request being imported (sent with an ebook import; the server checks its type). */
@@ -58,6 +61,7 @@ export function ManualImportBrowser({
   onSuccess,
   audiobook,
   shelfChoice,
+  shownShelf,
   requestType = 'audiobook',
   requestId,
 }: ManualImportBrowserProps) {
@@ -91,6 +95,9 @@ export function ManualImportBrowser({
 
   // File selection state (shared between BrowsePhase and ConfirmPhase)
   const [checkedFiles, setCheckedFiles] = useState<Set<string>>(new Set());
+
+  // Where the files go (multi-library)
+  const library = useImportLibrary({ enabled: phase === 'confirm' && !isEbook, audiobook, folderPath: selectedPath, shelfChoice, shownShelf });
 
   // Hover state for folder icon swap
   const [hoveredFolder, setHoveredFolder] = useState<string | null>(null);
@@ -292,8 +299,8 @@ export function ManualImportBrowser({
           selectedFiles: fileNames,
           cleanupSource,
           ...(audiobook.region ? { region: audiobook.region } : {}),
-          // An ebook import names its request; an audiobook import names the shelf chosen in the dialog
-          ...(isEbook ? { requestId, requestType } : { ...shelfChoice, ...accepted }),
+          // An ebook import names its request; an audiobook import names the library chosen in the dialog
+          ...(isEbook ? { requestId, requestType } : { ...library.choice, ...accepted }),
         }),
       });
       const data = await res.json();
@@ -398,6 +405,8 @@ export function ManualImportBrowser({
               isImporting={isImporting}
               importError={importError}
               canConfirm={confirmable !== null}
+              blocked={library.blocked}
+              libraryField={<ImportLibraryField library={library} disabled={isImporting} onPick={(id) => { clearRefusal(); library.pick(id); }} />}
               slideClass={slideClass}
               cleanupSource={cleanupSource}
               onCleanupSourceChange={setCleanupSource}

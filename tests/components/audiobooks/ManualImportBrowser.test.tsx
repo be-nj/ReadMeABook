@@ -12,6 +12,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const fetchWithAuthMock = vi.hoisted(() => vi.fn());
 
 vi.mock('@/lib/utils/api', () => ({ fetchWithAuth: fetchWithAuthMock }));
+const shelves = vi.hoisted(() => ({ list: [] as object[] }));
+vi.mock('@/lib/hooks/useAudiobooks', () => ({ useShelves: () => ({ shelves: shelves.list }) }));
 vi.mock('next/image', () => ({ __esModule: true, default: () => null }));
 
 const book = { asin: 'B0E2E27801', title: 'Book', author: 'Author' };
@@ -129,5 +131,92 @@ describe('ManualImportBrowser', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Start Import' }));
     await act(async () => {});
     expect(importBody().selectedFiles.sort()).toEqual(['Book 2.mp3', 'Book.mp3']);
+  });
+
+  describe('the library of the last step (several libraries)', () => {
+    const LIBRARIES = [
+      { libraryId: 'de-lib', label: 'German', audience: 'adult' },
+      { libraryId: 'kids-lib', label: 'Children', audience: 'kids' },
+    ];
+    const kids = { kind: 'library', libraryId: 'kids-lib', label: 'Children', audience: 'kids', inPlace: true };
+    const german = { kind: 'library', libraryId: 'de-lib', label: 'German', audience: 'adult' };
+    let preview: (sent: { shelfLibraryId?: string }) => object;
+    const start = () => screen.getByRole('button', { name: 'Start Import' });
+
+    beforeEach(() => {
+      shelves.list = LIBRARIES;
+      fetchWithAuthMock.mockImplementation(async (url: string, init?: RequestInit) =>
+        url === '/api/admin/manual-import/target' ? json(preview(JSON.parse(String(init?.body)))) : answer(url));
+      return () => { shelves.list = []; };
+    });
+
+    const openConfirm = async (props: Record<string, unknown>) => {
+      const opened = await openAndImport(props);
+      fireEvent.click(screen.getByRole('button', { name: /Select This Folder/ }));
+      await act(async () => {});
+      return opened;
+    };
+
+    it('a library other than the one shown, for a younger audience, is named and must be confirmed', async () => {
+      preview = () => ({ target: kids, refusal: 'Too old for that library' });
+      await openConfirm({ shownShelf: 'de-lib' });
+
+      expect(screen.getByLabelText('File into library')).toHaveValue('kids-lib');
+      expect(screen.getByRole('alert').textContent).toContain('The files are already in the folder of "Children"');
+      expect(screen.getByRole('alert').textContent).toContain('The book details showed "German"');
+      expect(screen.getByRole('alert').textContent).toContain('Too old for that library');
+      expect(start()).toBeDisabled();
+
+      fireEvent.click(screen.getByLabelText('File it into "Children" anyway'));
+      fireEvent.click(start());
+      await act(async () => {});
+      expect(importBody()).toMatchObject({ forceShelfOverride: true });
+      expect(importBody()).not.toHaveProperty('shelfLibraryId');
+    });
+
+    it('another library can be chosen right there', async () => {
+      preview = ({ shelfLibraryId }) => ({ target: shelfLibraryId === 'de-lib' ? german : kids });
+      await openConfirm({ shownShelf: 'de-lib' });
+      fireEvent.change(screen.getByLabelText('File into library'), { target: { value: 'de-lib' } });
+      await act(async () => {});
+      expect(screen.queryByRole('alert')).toBeNull();
+      fireEvent.click(start());
+      await act(async () => {});
+      expect(importBody()).toMatchObject({ shelfLibraryId: 'de-lib' });
+      expect(importBody()).not.toHaveProperty('forceShelfOverride');
+    });
+
+    it('without a matching library the import waits for a choice instead of failing', async () => {
+      preview = ({ shelfLibraryId }) => ({ target: shelfLibraryId ? german : { kind: 'none' } });
+      await openConfirm({ shownShelf: '' });
+      expect(start()).toBeDisabled();
+      expect(screen.getByText(/Choose where to file it/)).toBeInTheDocument();
+      fireEvent.change(screen.getByLabelText('File into library'), { target: { value: 'de-lib' } });
+      await act(async () => {});
+      expect(start()).toBeEnabled();
+    });
+
+    it('a library already forced in the book details is not asked again', async () => {
+      preview = () => ({ target: { ...kids, inPlace: undefined }, refusal: 'Too old for that library' });
+      await openConfirm({ shownShelf: 'kids-lib', shelfChoice: { shelfLibraryId: 'kids-lib', forceShelfOverride: true } });
+      fireEvent.click(start());
+      await act(async () => {});
+      expect(importBody()).toMatchObject({ shelfLibraryId: 'kids-lib', forceShelfOverride: true });
+    });
+
+    it('nothing to confirm when the shown library is the target', async () => {
+      preview = () => ({ target: german });
+      await openConfirm({ shownShelf: 'de-lib' });
+      expect(screen.queryByRole('alert')).toBeNull();
+      fireEvent.click(start());
+      await act(async () => {});
+      expect(importBody()).not.toHaveProperty('shelfLibraryId');
+    });
+
+    it('a failed check leaves the decision to the import', async () => {
+      fetchWithAuthMock.mockImplementation(async (url: string) => answer(url));
+      await openConfirm({ shownShelf: 'de-lib' });
+      expect(start()).toBeEnabled();
+    });
   });
 });

@@ -14,7 +14,8 @@ import { getJobQueueService } from '@/lib/services/job-queue.service';
 import { RMABLogger } from '@/lib/utils/logger';
 import type { AudibleAudiobook } from '@/lib/integrations/audible.service';
 import { lookUpBookDetails } from '@/lib/services/request-book-details';
-import { resolveShelfForSavedBook, SHELF_CHOICE_REQUIRED } from '@/lib/services/request-shelf';
+import { SHELF_CHOICE_REQUIRED } from '@/lib/services/request-shelf';
+import { resolveManualImportShelf } from '@/lib/services/manual-import-shelf';
 import { getImportRoots, isInImportRoots, normalizeImportPath } from '@/lib/utils/import-roots';
 import { readJsonBody } from '@/lib/utils/request-body';
 import { resolveManualSelection } from '@/lib/utils/disc-layout-fs';
@@ -247,7 +248,7 @@ export async function POST(request: NextRequest) {
 
         // Target shelf of an audiobook import: checked before a request is touched, saved once it is claimed
         const bookAsin = audiobook.audibleAsin;
-        const shelf = kind === 'audiobook' ? await resolveShelfForSavedBook({
+        const shelf = kind === 'audiobook' ? await resolveManualImportShelf({
           asin: bookAsin ?? '',
           title: audiobook.title,
           saved: audiobook,

@@ -989,6 +989,7 @@ export function AudiobookDetailsModal({
             region: region ?? audiobook.region ?? undefined,
           }}
           shelfChoice={shelf.choice}
+          shownShelf={shelf.selected}
           requestType={requestType}
           requestId={isEbookRequest ? requestId ?? undefined : undefined}
         />

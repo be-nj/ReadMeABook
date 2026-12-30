@@ -69,7 +69,8 @@ beforeEach(() => {
   getShelvesMock.mockResolvedValue(SHELVES);
   fsMock.stat.mockResolvedValue({ isDirectory: () => true, isFile: () => true, size: 1 });
   fsMock.readdir.mockResolvedValue([{ name: 'Book.m4b', isFile: () => true, isDirectory: () => false }]);
-  prismaMock.configuration.findUnique.mockImplementation(async ({ where }: { where: { key: string } }) => (where.key === 'download_dir' ? { value: '/downloads' } : null));
+  prismaMock.configuration.findUnique.mockImplementation(async ({ where }: { where: { key: string } }) => (
+    where.key === 'download_dir' ? { value: '/downloads' } : where.key === 'audiobookshelf.shelves' ? { value: JSON.stringify(SHELVES) } : null));
   prismaMock.audiobook.findFirst.mockImplementation(async () => [...rows.values()][0] ?? null);
   prismaMock.audiobook.findUnique.mockImplementation(async ({ where }: { where: { id: string } }) => rows.get(where.id) ?? null);
   prismaMock.audiobook.create.mockImplementation(async ({ data }: { data: object }) => {
@@ -116,6 +117,26 @@ describe('manual import', () => {
     expect(shelfUpdates()).toEqual([{ shelfLibraryId: 'kids-lib', shelfMediaPath: '/m/kids' }]);
   });
 
+  it('files already in a kids library, or a kids library saved on the book, need the same confirmation', async () => {
+    const inKidsFolder = { folderPath: '/m/kids/Book' };
+    const refused = await run(inKidsFolder);
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toMatchObject({ code: 'UnsafeAudienceOverride' });
+    expect(prismaMock.request.create).not.toHaveBeenCalled();
+
+    expect((await run({ ...inKidsFolder, forceShelfOverride: true })).status).toBe(200);
+    expect(shelfUpdates()).toEqual([{ shelfLibraryId: 'kids-lib', shelfMediaPath: '/m/kids' }]);
+
+    rows.set('ab-1', { ...rows.get('ab-1'), shelfLibraryId: 'kids-lib', shelfMediaPath: '/m/kids' });
+    expect((await run()).status).toBe(409);
+  });
+
+  it('a children\'s book already in the kids library needs no confirmation', async () => {
+    stores.books = { de: { [ASIN]: { ...book('german'), primaryGenres: ['Kinder-Hörbücher'] } } };
+    expect((await run({ folderPath: '/m/kids/Book' })).status).toBe(200);
+    expect(shelfUpdates()).toEqual([{ shelfLibraryId: 'kids-lib', shelfMediaPath: '/m/kids' }]);
+  });
+
   it('asks for a shelf when none matches the book, and takes the chosen one', async () => {
     stores.books = { us: { [ASIN]: book('french') } };
     const refused = await run();
@@ -129,6 +150,41 @@ describe('manual import', () => {
     stores.books = {};
     expect((await run()).status).toBe(404);
     expect(stores.asked).toEqual(['de', 'us', 'uk']);
+  });
+});
+
+describe('manual import preview', () => {
+  const preview = async (extra: object = {}) => {
+    const { POST } = await import('@/app/api/admin/manual-import/target/route');
+    const response = await POST(post('/api/admin/manual-import/target', { asin: ASIN, folderPath: FOLDER, ...extra }));
+    return { status: response.status, body: await response.json() };
+  };
+
+  it('names the library the import would use, and writes nothing', async () => {
+    expect((await preview()).body).toEqual({ target: { kind: 'library', libraryId: 'en-lib', label: 'English', audience: 'adult' } });
+    expect(stores.asked).toEqual(['de', 'us']); // one lookup
+    expect(prismaMock.audiobook.create).not.toHaveBeenCalled();
+    expect(prismaMock.audiobook.update).not.toHaveBeenCalled();
+  });
+
+  it('names the library the files stay in and why it needs a confirmation', async () => {
+    const { body } = await preview({ folderPath: '/m/kids/Book' });
+    expect(body.target).toEqual({ kind: 'library', libraryId: 'kids-lib', label: 'Children', audience: 'kids', inPlace: true });
+    expect(body.refusal).toContain('unknown');
+    const chosen = await preview({ folderPath: '/m/kids/Book', shelfLibraryId: 'en-lib' });
+    expect(chosen.body).toEqual({ target: { kind: 'library', libraryId: 'en-lib', label: 'English', audience: 'adult' } });
+  });
+
+  it('says when no library matches, and nothing with a single library', async () => {
+    stores.books = { us: { [ASIN]: book('french') } };
+    expect((await preview()).body).toEqual({ target: { kind: 'none' } });
+    getShelvesMock.mockResolvedValue(SHELVES.slice(0, 1));
+    expect((await preview()).body).toEqual({ target: null });
+  });
+
+  it('refuses a folder outside the import roots and a missing book', async () => {
+    expect((await preview({ folderPath: '/etc' })).status).toBe(403);
+    expect((await preview({ asin: '' })).status).toBe(400);
   });
 });
 

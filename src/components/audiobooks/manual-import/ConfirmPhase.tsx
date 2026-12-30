@@ -24,6 +24,9 @@ interface ConfirmPhaseProps {
   importError: string | null;
   /** The error is a warning: the button imports anyway */
   canConfirm?: boolean;
+  /** The library is not settled yet: the import can't start */
+  blocked?: boolean;
+  libraryField?: React.ReactNode;
   slideClass: string;
   cleanupSource: boolean;
   onCleanupSourceChange: (value: boolean) => void;
@@ -42,6 +45,8 @@ export function ConfirmPhase({
   isImporting,
   importError,
   canConfirm = false,
+  blocked = false,
+  libraryField,
   slideClass,
   cleanupSource,
   onCleanupSourceChange,
@@ -97,6 +102,8 @@ export function ConfirmPhase({
             {checkedSize > 0 ? ` \u00B7 ${formatBytes(checkedSize)}` : ''}
           </p>
         </div>
+
+        {libraryField}
 
         {/* Files to import */}
         <div>
@@ -191,7 +198,7 @@ export function ConfirmPhase({
         </button>
         <button
           onClick={onStartImport}
-          disabled={isImporting || checkedFiles.size === 0}
+          disabled={isImporting || blocked || checkedFiles.size === 0}
           className="px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium rounded-xl transition-colors disabled:opacity-70 flex items-center gap-2"
         >
           {isImporting ? (
