@@ -17,6 +17,9 @@ The multi-library fork deploys from the public GitHub fork only — no Forgejo r
   ```
   Poll `{"type":"GetUpdate","params":{"id":"<_id.$oid>"}}` on `/read` until `status: Complete`. No GitHub→Komodo call (Komodo is LAN-only).
 - **Rollback:** set the compose image to `ghcr.io/be-nj/readmeabook:sha-<short7>` via Komodo API `UpdateStack` + `DeployStack {"stack":"<stack>","services":["readmeabook"]}`; switch back to `:multilib` before the next regular deploy.
+  - **Back up the database first** ([unified.md](unified.md) "Backup/Restore") when the target is an upstream image or an older `sha-` build whose `prisma/schema.prisma` lacks a fork column. Every start runs `prisma db push --accept-data-loss`: columns the image does not know are dropped with their data and only a warning
+  - Lost then: the library of each request (`requests.shelf_library_id`, `shelf_media_path`) and the held-recording decisions (`download_history.edition_held`, `edition_accepted`). Going forward again brings the columns back empty: open requests have no library and import into the global `media_dir`. Restore the backup before that
+  - Check: `git diff <target commit>..HEAD -- prisma/schema.prisma` empty = safe without
 - **Verify:** `<public URL>/api/version` (`version`, `commit`, `buildDate`).
 - **Upstream tag workflow** (`build-unified-image.yml`, `v*` tags, multi-arch) only lost its image Discord post; `v<upstream>-multilib.N` tags still publish semver tags but deploy nothing.
 - **Local build check** stays `docker compose -f docker-compose.local.yml build readmeabook` (CLAUDE.md gate).
