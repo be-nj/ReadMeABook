@@ -19,6 +19,7 @@ import { usePreferences } from '@/contexts/PreferencesContext';
 import { InteractiveTorrentSearchModal } from '@/components/requests/InteractiveTorrentSearchModal';
 import { ReportIssueModal } from '@/components/audiobooks/ReportIssueModal';
 import { ManualImportBrowser } from '@/components/audiobooks/ManualImportBrowser';
+import { useDialogFocus } from '@/components/ui/useDialogFocus';
 import { DialogToast } from './DialogToast';
 import { ShelfChoiceField, useShelfChoice } from '@/components/audiobooks/ShelfChoiceField';
 import { BookSummary } from '@/components/audiobooks/BookSummary';
@@ -209,6 +210,7 @@ export function AudiobookDetailsModal({
   useEffect(() => {
     setMounted(true);
   }, []);
+  const panelRef = useDialogFocus({ open: isOpen && mounted, onClose });
 
   useEffect(() => {
     if (isOpen) {
@@ -396,7 +398,12 @@ export function AudiobookDetailsModal({
     >
       {/* Modal Container - uses dvh for PWA support */}
       <div
-        className="relative w-full sm:max-w-2xl lg:max-w-3xl bg-white dark:bg-gray-900 sm:rounded-2xl shadow-2xl overflow-hidden flex flex-col animate-in slide-in-from-bottom-4 sm:slide-in-from-bottom-0 sm:zoom-in-95 duration-300"
+        ref={panelRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label={shown?.title ?? 'Audiobook details'}
+        tabIndex={-1}
+        className="focus:outline-none relative w-full sm:max-w-2xl lg:max-w-3xl bg-white dark:bg-gray-900 sm:rounded-2xl shadow-2xl overflow-hidden flex flex-col animate-in slide-in-from-bottom-4 sm:slide-in-from-bottom-0 sm:zoom-in-95 duration-300"
         style={{
           maxHeight: 'calc(100dvh - env(safe-area-inset-top, 0px))',
           paddingTop: 'env(safe-area-inset-top, 0px)',

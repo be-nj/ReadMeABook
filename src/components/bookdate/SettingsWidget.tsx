@@ -6,6 +6,7 @@
 'use client';
 
 import { useState, useEffect } from 'react';
+import { useDialogFocus } from '@/components/ui/useDialogFocus';
 import { BookPickerModal } from './BookPickerModal';
 
 interface SettingsWidgetProps {
@@ -31,6 +32,8 @@ export function SettingsWidget({ isOpen, onClose, isOnboarding = false, onOnboar
   }>({
     supportsRatings: true, // Default assume Plex
   });
+
+  const panelRef = useDialogFocus({ open: isOpen, onClose, paused: showBookPicker });
 
   // Load current preferences
   useEffect(() => {
@@ -150,7 +153,13 @@ export function SettingsWidget({ isOpen, onClose, isOnboarding = false, onOnboar
       />
 
       {/* Settings Panel */}
-      <div className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-full max-w-lg bg-white dark:bg-gray-800 rounded-xl shadow-2xl z-50 max-h-[90vh] overflow-y-auto">
+      <div
+        ref={panelRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label="BookDate Preferences"
+        tabIndex={-1}
+        className="focus:outline-none fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-full max-w-lg bg-white dark:bg-gray-800 rounded-xl shadow-2xl z-50 max-h-[90vh] overflow-y-auto">
         <div className="p-6">
           {/* Header */}
           <div className="flex items-center justify-between mb-6">
@@ -167,6 +176,7 @@ export function SettingsWidget({ isOpen, onClose, isOnboarding = false, onOnboar
             {!isOnboarding && (
               <button
                 onClick={onClose}
+                aria-label="Close"
                 className="text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200 text-2xl leading-none"
               >
                 ×

@@ -341,6 +341,18 @@ describe('AudiobookDetailsModal', () => {
     expect(bar.previousElementSibling!.contains(alert)).toBe(true);
   });
 
+  it('is a named dialog that Esc closes', async () => {
+    fetchWithAuthMock.mockResolvedValue(shelfRouteResponse());
+    const onClose = vi.fn();
+    const { AudiobookDetailsModal } = await import('@/components/audiobooks/AudiobookDetailsModal');
+    render(<AudiobookDetailsModal asin="ASIN123" isOpen={true} onClose={onClose} />);
+    await act(async () => {});
+    expect(screen.getByRole('dialog')).toHaveAccessibleName();
+    expect(screen.getByRole('dialog')).toHaveFocus();
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
   it('an untouched preselection is not sent: the server routes the book', async () => {
     fetchWithAuthMock.mockResolvedValue(shelfRouteResponse());
     createRequestMock.mockResolvedValueOnce(undefined);

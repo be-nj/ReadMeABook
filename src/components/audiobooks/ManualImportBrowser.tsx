@@ -19,6 +19,7 @@ import type { ShelfChoice } from '@/lib/hooks/useRequests';
 import { FolderArrowDownIcon, XMarkIcon } from '@heroicons/react/24/outline';
 import { RootEntry, DirectoryEntry, AudioFileEntry, SlideDirection } from './manual-import/types';
 import { BrowsePhase } from './manual-import/BrowsePhase';
+import { useDialogFocus } from '@/components/ui/useDialogFocus';
 import { ImportLibraryField, useImportLibrary } from './manual-import/ImportLibraryField';
 import { ConfirmPhase } from './manual-import/ConfirmPhase';
 
@@ -98,6 +99,8 @@ export function ManualImportBrowser({
 
   // Where the files go (multi-library)
   const library = useImportLibrary({ enabled: phase === 'confirm' && !isEbook, audiobook, folderPath: selectedPath, shelfChoice, shownShelf });
+
+  const panelRef = useDialogFocus({ open: isOpen, onClose });
 
   // Hover state for folder icon swap
   const [hoveredFolder, setHoveredFolder] = useState<string | null>(null);
@@ -350,7 +353,12 @@ export function ManualImportBrowser({
       onClick={onClose}
     >
       <div
-        className="relative w-full max-w-2xl bg-white dark:bg-gray-900 rounded-2xl shadow-2xl overflow-hidden flex flex-col"
+        ref={panelRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label={isEbook ? 'Manual Ebook Import' : 'Manual Import'}
+        tabIndex={-1}
+        className="focus:outline-none relative w-full max-w-2xl bg-white dark:bg-gray-900 rounded-2xl shadow-2xl overflow-hidden flex flex-col"
         style={{ height: 'min(640px, 85vh)' }}
         onClick={(e) => e.stopPropagation()}
       >
@@ -364,6 +372,7 @@ export function ManualImportBrowser({
           </div>
           <button
             onClick={onClose}
+            aria-label="Close"
             className="p-1.5 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors"
           >
             <XMarkIcon className="w-5 h-5 text-gray-500 dark:text-gray-400" />

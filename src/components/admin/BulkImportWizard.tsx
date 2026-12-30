@@ -276,6 +276,7 @@ export function BulkImportWizard({ isOpen, onClose }: BulkImportWizardProps) {
           </div>
           <button
             onClick={handleClose}
+            aria-label="Close Bulk Import"
             className="p-1.5 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors"
           >
             <XMarkIcon className="w-5 h-5 text-gray-500 dark:text-gray-400" />
