@@ -51,8 +51,9 @@ describe('the media folder an import writes to', () => {
   it.each([
     ['the first shelf', 'lib-a', 'shelf-a'],
     ['the second shelf', 'lib-b', 'shelf-b'],
-    ['no shelf: the global folder', null, 'global'],
+    ['no libraries set up: the global folder', null, 'global'],
   ])('%s', async (_label, libraryId, folder) => {
+    if (!libraryId) configMock.getShelves.mockResolvedValue([]);
     prismaMock.audiobook.findUnique.mockResolvedValue({
       id: 'a1', title: 'Book', author: 'Author', narrator: 'Reader', series: 'S', year: 2020, coverArtUrl: null, audibleAsin: null,
       shelfLibraryId: libraryId, shelfMediaPath: libraryId ? dir(folder) : null,
