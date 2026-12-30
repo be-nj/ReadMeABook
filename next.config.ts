@@ -18,6 +18,20 @@ const nextConfig: NextConfig = {
     ],
   },
 
+  // Headers that cannot break the app: no script policy. See unified.md ("Response headers").
+  poweredByHeader: false,
+  headers: async () => [
+    {
+      source: '/:path*',
+      headers: [
+        { key: 'X-Frame-Options', value: 'SAMEORIGIN' },
+        { key: 'Content-Security-Policy', value: "frame-ancestors 'self'" },
+        { key: 'X-Content-Type-Options', value: 'nosniff' },
+        { key: 'Referrer-Policy', value: 'same-origin' },
+      ],
+    },
+  ],
+
   // Optimize for production
   reactStrictMode: true,
 

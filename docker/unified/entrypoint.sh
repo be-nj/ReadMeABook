@@ -390,6 +390,11 @@ export HOSTNAME="0.0.0.0"
 
 # Persist environment variables for supervisord and child processes
 # PUID/PGID are critical for gosu-based user switching in app-start.sh and redis-start.sh
+# It holds every secret, so only root and postgres may read it (postgres-start.sh runs as postgres).
+# If the owner cannot be changed, the mode stays as it is: PostgreSQL would not start otherwise.
+touch /etc/environment
+chown postgres:root /etc/environment && chmod 640 /etc/environment || \
+    echo "⚠️  Could not restrict access to /etc/environment"
 cat > /etc/environment <<EOF
 DATABASE_URL=$DATABASE_URL
 REDIS_URL=$REDIS_URL
