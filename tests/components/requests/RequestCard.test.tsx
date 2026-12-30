@@ -32,9 +32,10 @@ vi.mock('@/contexts/PreferencesContext', () => ({
   usePreferences: () => ({ squareCovers: false, setSquareCovers: vi.fn(), cardSize: 5, setCardSize: vi.fn() }),
 }));
 
+const viewer = vi.hoisted(() => ({ role: 'user' }));
 vi.mock('@/contexts/AuthContext', () => ({
   useAuth: () => ({
-    user: { id: 'user-1', role: 'user' },
+    user: { id: 'user-1', role: viewer.role },
     accessToken: 'test-token',
     isLoading: false,
     login: vi.fn(),
@@ -66,6 +67,28 @@ describe('RequestCard', () => {
   afterEach(() => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it.each([
+    ['failed', 'Held before import: the download runs 5 h, Audible lists 9 h for B0EXAMPLE1. Use "Import Anyway".', /may be another recording/],
+    ['failed', 'Library not set up any more: this book was to be filed into "Hills", which is no longer enabled.', /an admin has to choose the library/],
+    ['warn', 'No library chosen: no library matches this book.', /an admin has to choose the library/],
+  ])('a stopped import (%s) tells the requester that an admin has to act, an admin why', async (status, errorMessage, text) => {
+    const { RequestCard } = await import('@/components/requests/RequestCard');
+    const card = <RequestCard request={{ ...baseRequest, status, errorMessage }} />;
+    const first = render(card);
+    expect(screen.getByText(text)).toBeInTheDocument();
+    expect(screen.queryByText('Show error')).toBeNull();
+    first.unmount();
+
+    viewer.role = 'admin';
+    render(card);
+    expect(screen.queryByText(text)).toBeNull();
+    if (status === 'failed') {
+      fireEvent.click(screen.getByText('Show error'));
+      expect(screen.getByText(errorMessage)).toBeInTheDocument();
+    }
+    viewer.role = 'user';
   });
 
   it('shows progress for downloads, with no separate Active note beside the bar', async () => {

@@ -17,6 +17,7 @@ import { usePreferences } from '@/contexts/PreferencesContext';
 import { AudiobookDetailsModal } from '@/components/audiobooks/AudiobookDetailsModal';
 import { ConfirmModal } from '@/components/ui/ConfirmModal';
 import { COMPLETED_STATUSES, CANCELLABLE_STATUSES, requestPhase } from '@/lib/constants/request-statuses';
+import { waitingForAdminText } from '@/lib/constants/waiting-for-admin';
 import { cancelConfirmText } from '@/lib/utils/cancel-confirm-text';
 import { useAuth } from '@/contexts/AuthContext';
 import { useExplicitMarkEnabled } from '@/lib/hooks/useExplicitMark';
@@ -77,6 +78,8 @@ export function RequestCard({ request, showActions = true, onChanged }: RequestC
   const isActive = ['searching', 'downloading', 'processing'].includes(request.status);
   const isFailed = request.status === 'failed';
   const { user } = useAuth();
+  // A stopped import: requesters read what it means for them, admins the technical text
+  const waitingText = user?.role !== 'admin' && (isFailed || request.status === 'warn') ? waitingForAdminText(request.errorMessage) : null;
   // Explicit mark (#542): Audiobookshelf with the setting on, audiobook requests, not on denied ones (never delivered),
   // never on an access request (#624: the book is already in the library; the route answers 403)
   const showExplicit = useExplicitMarkEnabled() && !isEbook && request.status !== 'denied' && request.accessRequest !== true;
@@ -244,7 +247,10 @@ export function RequestCard({ request, showActions = true, onChanged }: RequestC
         )}
 
         {/* Error Message: full width under the cover */}
-        {isFailed && request.errorMessage && (
+        {waitingText && (
+          <p role="note" className="text-xs text-amber-800 dark:text-amber-200 bg-amber-50 dark:bg-amber-900/20 p-2 rounded">{waitingText}</p>
+        )}
+        {isFailed && request.errorMessage && !waitingText && (
           <div className="space-y-1">
             <button
               onClick={() => setShowError(!showError)}

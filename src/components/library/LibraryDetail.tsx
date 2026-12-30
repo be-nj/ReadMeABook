@@ -21,6 +21,7 @@ import { LibraryActions } from './LibraryActions';
 import { LibraryHistory, formatDateTime } from './LibraryHistory';
 import { SOURCE_LABELS, TONE_BADGE, coverTone, formatDuration, sizeLabel } from './card-display';
 import { hasAnyAction, libraryActions, type ActionUser } from './library-actions';
+import { waitingForAdminText } from '@/lib/constants/waiting-for-admin';
 import { seriesLine } from '@/lib/utils/series-part';
 
 interface LibraryDetailProps {
@@ -121,7 +122,7 @@ export function LibraryDetail({ item: listed, viewer, user, live, offPage = fals
 
         {request?.errorMessage && (
           <div role="note" className="rounded-xl border border-red-200 dark:border-red-800 bg-red-50 dark:bg-red-950 px-4 py-3 text-sm text-red-800 dark:text-red-200 break-words">
-            {request.errorMessage}
+            {(!viewer.isAdmin && waitingForAdminText(request.errorMessage)) || request.errorMessage}
           </div>
         )}
 

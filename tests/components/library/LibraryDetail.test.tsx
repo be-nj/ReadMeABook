@@ -142,6 +142,18 @@ describe('LibraryDetail: what each viewer sees', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it('a stopped import: the requester reads what it means, the admin the technical text', () => {
+    const technical = 'No library chosen: no library matches this book. Pick one under Requests and retry.';
+    const stopped = gated();
+    stopped.request = { ...stopped.request!, errorMessage: technical };
+    const first = renderDetail(stopped, USER_VIEWER);
+    expect(screen.getByText(/an admin has to choose the library/)).toBeInTheDocument();
+    expect(screen.queryByText(technical)).toBeNull();
+    first.unmount();
+    renderDetail(stopped);
+    expect(screen.getByText(technical)).toBeInTheDocument();
+  });
+
   it('a requester sees their own error and history, "You", Interactive search but no Search again or path', async () => {
     renderDetail(gated({}, true), USER_VIEWER);
     expect(screen.getByText('No release found')).toBeInTheDocument();
