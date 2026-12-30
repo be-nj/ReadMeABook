@@ -29,6 +29,7 @@ vi.mock('@/lib/integrations/prowlarr-connection', () => ({
     base: { origin: 'http://prowlarr:9696', protocol: 'http:', hostname: 'prowlarr', host: 'prowlarr:9696', port: '9696', defaultPort: false, userinfo: '', basePath: '' },
   }),
 }));
+vi.mock('@/lib/services/request-book-details', () => ({ lookUpBookDetails: async () => null }));
 vi.mock('@/lib/middleware/interactive-search-access', () => ({ denyWithoutInteractiveSearchAccess: async () => null }));
 
 const TORRENT = { title: 'Torrent', size: 100, downloadUrl: 'http://prowlarr:9696/1/download' };

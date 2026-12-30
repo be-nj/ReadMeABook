@@ -7,6 +7,9 @@ import React from 'react';
 import { afterAll, afterEach, beforeAll, vi } from 'vitest';
 import '@testing-library/jest-dom';
 import { cleanup } from '@testing-library/react';
+import { blockNetwork, takeBlockedHosts } from './helpers/block-network';
+
+blockNetwork();
 
 // Deployments always provide JWT signing secrets (entrypoint-generated or derived from
 // CONFIG_ENCRYPTION_KEY); tests that sign real tokens need them too.
@@ -93,4 +96,10 @@ afterEach(() => {
   if (typeof document !== 'undefined') {
     cleanup();
   }
+});
+
+// Code under test may catch the refused connection, so an attempt fails the test here
+afterEach(() => {
+  const hosts = takeBlockedHosts();
+  if (hosts.length > 0) throw new Error(`Test reached out to ${hosts.join(', ')}: mock the request`);
 });

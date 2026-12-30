@@ -9,6 +9,7 @@ Backend unit tests (Node) and frontend component tests (jsdom) with isolated moc
 - **Runner:** Vitest (`vitest.config.ts`)
 - **Environments:** Node for `*.test.ts`, jsdom for `*.test.tsx` via `environmentMatchGlobs`
 - **Setup:** `tests/setup.ts` sets `NODE_ENV=test`, `TZ=UTC`, jest-dom, DOM polyfills, Next.js `Link/Image` mocks
+- **Network block:** `tests/helpers/block-network.ts` refuses every TCP connection except loopback, for axios, http and fetch alike; a test that tried one fails with the host name, also when the code caught the error. Mock the client or the service above it
 - **Frontend helpers:** `tests/helpers/render.tsx`, `tests/helpers/mock-auth.ts`, `tests/helpers/mock-next-navigation.ts`
 - **Backend helpers:** `tests/helpers/prisma.ts`, `tests/helpers/job-queue.ts`, `tests/helpers/user-rows.ts` (`countUsersIn(rows)`: `prisma.user.count` that applies `where` to fixture rows)
 - **GitHub Actions (3 workflows, see [deployment/ci-workflows.md](deployment/ci-workflows.md)):**
