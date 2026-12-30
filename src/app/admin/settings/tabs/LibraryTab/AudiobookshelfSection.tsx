@@ -9,7 +9,7 @@ import { Settings, ABSLibrary } from '../../lib/types';
 import { AUDIBLE_REGIONS } from '@/lib/types/audible';
 import { AudibleLanguageFilterOption } from './AudibleLanguageFilterOption';
 import { RequesterTagOption } from './RequesterTagOption';
-import { ShelfEditor } from './ShelfEditor';
+import { ShelfEditor, withLibraryNames } from './ShelfEditor';
 import { ExplicitMarkOption } from './ExplicitMarkOption';
 
 interface AudiobookshelfSectionProps {
@@ -24,13 +24,15 @@ interface AudiobookshelfSectionProps {
 
 export function AudiobookshelfSection({
   settings,
-  onChange,
+  onChange: report,
   onValidationChange,
   libraries,
   testing,
   testResult,
   onTestConnection,
 }: AudiobookshelfSectionProps) {
+  const onChange = (next: Settings) => report(withLibraryNames(next, libraries));
+
   const handleServerUrlChange = (serverUrl: string) => {
     onChange({
       ...settings,

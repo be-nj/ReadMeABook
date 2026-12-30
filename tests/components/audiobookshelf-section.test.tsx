@@ -216,6 +216,16 @@ describe('AudiobookshelfSection — shelves', () => {
     expect(onValidationChange).not.toHaveBeenCalled();
   });
 
+  it('stores the library names with any edit, and keeps the one of a missing library', () => {
+    const { lastShelves } = renderSection([
+      { libraryId: 'de-lib', region: 'de', regions: ['de'], language: 'de', audience: 'adult', mediaPath: '/m/de', isPrimary: true, name: 'Old name' },
+      { libraryId: 'gone-lib', region: 'de', regions: ['de'], language: 'de', audience: 'adult', mediaPath: '/m/gone', isPrimary: false, name: 'Attic' },
+    ]);
+    expect(rowFor('Attic (not on this server)')).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText(/Trigger library scan/));
+    expect(lastShelves().map((s) => s.name)).toEqual(['Hörbücher', 'Attic']);
+  });
+
   it('shows a shelf whose library is not in the loaded list, so it can be unticked', () => {
     const { lastShelves } = renderSection([
       { libraryId: 'de-lib', region: 'de', language: 'de', audience: 'adult', mediaPath: '/m/de', isPrimary: true },

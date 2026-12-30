@@ -23,6 +23,22 @@ const SHELF_AUDIENCES: { value: ShelfAudience; label: string }[] = [
   { value: 'kids', label: 'Kids' },
 ];
 
+/** The settings with each library's current name, which messages show while the server doesn't answer */
+export function withLibraryNames(settings: Settings, libraries: ABSLibrary[]): Settings {
+  const { shelves } = settings.audiobookshelf;
+  if (!shelves || libraries.length === 0) return settings;
+  return {
+    ...settings,
+    audiobookshelf: {
+      ...settings.audiobookshelf,
+      shelves: shelves.map((s) => {
+        const name = libraries.find((lib) => lib.id === s.libraryId)?.name;
+        return name ? { ...s, name } : s;
+      }),
+    },
+  };
+}
+
 export function ShelfEditor({ settings, onChange, libraries }: ShelfEditorProps) {
   const shelves = settings.audiobookshelf.shelves || [];
 
@@ -110,7 +126,7 @@ export function ShelfEditor({ settings, onChange, libraries }: ShelfEditorProps)
     ...libraries,
     ...shelves
       .filter((s) => !libraries.some((lib) => lib.id === s.libraryId))
-      .map((s) => ({ id: s.libraryId, name: `Unknown library (${s.libraryId})` })),
+      .map((s) => ({ id: s.libraryId, name: s.name ? `${s.name} (not on this server)` : `Unknown library (${s.libraryId})` })),
   ];
 
   const fieldClass =
