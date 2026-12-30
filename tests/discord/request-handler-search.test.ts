@@ -86,7 +86,7 @@ describe('/request: Discord acknowledgement order', () => {
     const submit = fakeStep('modal', { customId: (command.showModal.mock.calls[0][0] as { custom_id: string }).custom_id, query: ' dune ' });
     await h.handleRequestComponent(submit);
 
-    expect(audible.search).toHaveBeenCalledWith('dune', 1);
+    expect(audible.search).toHaveBeenCalledWith('dune', 1, {});
     expect(selectOptions(submit).map((o) => o.value)).toEqual([ASIN]);
   });
 });

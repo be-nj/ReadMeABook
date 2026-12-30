@@ -44,7 +44,7 @@ Optional Discord bot. Off by default; with it off RMAB loads no Discord code and
 | Step | Discord | Does |
 |---|---|---|
 | Command, no query | first reply = search form | access check (DB only), then `showModal` (a form must be the first reply, so no defer here) |
-| Command with query / form submit | `deferReply` | access check, `getAudibleService().search(query, 1)` (language filter applies), results menu (≤ 25, one per ASIN). No results → "No books found…" (also what an Audible outage shows: the search returns no results on error); all hidden by the filter → says so |
+| Command with query / form submit | `deferReply` | access check, `searchEveryStore(query)` (`library-stores.ts`: the global store and every library's stores, results alternating; language filter applies per store), results menu (≤ 25, one per ASIN). No results → "No books found…" (also what an Audible outage shows: the search returns no results on error); all hidden by the filter → says so |
 | Menu pick | `deferUpdate` | access check, `getAudiobookDetails(asin)`, book embed + Request / Cancel |
 | Request | `update` ("Requesting…", buttons removed, embed kept) | in-flight guard, access check (role again), then audiobook: `getAudiobookDetails(asin, {fillSeries: false})` + `createRequestForUser(actor.userId, {asin,title,author,narrator,description,coverArtUrl}, {bypassIgnore: true})` (as `POST /api/requests`); ebook: `createEbookRequestForUser(actor.userId, asin)` ([ebook-sidecar.md](ebook-sidecar.md)). Result text, embed kept. A request created here → `announceDiscordRequest(id)` after the reply, also when the reply fails (`finally`) ([cards](#request-cards)) |
 | Cancel | `update` ("Cancelling…", buttons removed) | access check, "Cancelled." |

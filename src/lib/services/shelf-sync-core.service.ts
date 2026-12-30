@@ -10,6 +10,7 @@
 import { prisma } from '@/lib/db';
 import { getAudibleService } from '@/lib/integrations/audible.service';
 import { pickSearchMatch } from '@/lib/integrations/audible-language-filter';
+import { preferTitleMatch } from '@/lib/services/library-stores';
 import { createRequestForUser } from '@/lib/services/request-creator.service';
 import { RMABLogger } from '@/lib/utils/logger';
 import { BookMapping } from '@/generated/prisma';
@@ -222,6 +223,8 @@ async function performAudibleLookup(
         firstResult = pickSearchMatch(searchResult, book.title);
       }
     }
+
+    firstResult = await preferTitleMatch(firstResult, book);
 
     if (firstResult?.asin) {
       log.info(`Audible match: "${book.title}" → ASIN ${firstResult.asin} ("${firstResult.title}" by ${firstResult.author})`);

@@ -15,13 +15,14 @@ import { ASIN, DISCORD_USER, REQUESTER_ROLE, componentIds, fakeStep, type FakeSt
 export const prismaMock = createPrismaMock();
 /** The requester role setting, and an error its database read throws. */
 export const settings = { requesterRole: '', roleReadError: null as Error | null };
-export const audible = { search: vi.fn(), getAudiobookDetails: vi.fn() };
+export const audible = { search: vi.fn(), getAudiobookDetails: vi.fn(), getRegion: () => 'us' };
 export const creator = { createRequestForUser: vi.fn() };
 export const jobQueue = { addSearchEbookJob: vi.fn(async () => undefined), addNotificationJob: vi.fn(async () => undefined) };
 
 /** The config service as the handlers would see it (it swallows read errors and returns null). */
 export const configService = {
   get: async (key: string) => (key === 'discord.requester_role_id' && !settings.roleReadError ? settings.requesterRole : null),
+  getShelves: async () => [],
 };
 
 // Same texts as discord-request-access.ts (checked in the access tests; a static import would load the database mock too early)

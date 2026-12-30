@@ -13,7 +13,8 @@
  * message) is posted in the background after the reply.
  */
 
-import { getAudibleService } from '@/lib/integrations/audible.service';
+import { searchEveryStore } from '@/lib/services/library-stores';
+import { lookUpBookDetails } from '@/lib/services/request-book-details';
 import { createRequestForUser } from '@/lib/services/request-creator.service';
 import { createEbookRequestForUser } from '@/lib/services/ebook-request-creator.service';
 import { RMABLogger } from '@/lib/utils/logger';
@@ -63,9 +64,9 @@ async function showResults(interaction: RequestInteraction, type: RequestMediaTy
     return;
   }
 
-  const search = await getAudibleService().search(query, 1);
+  const search = await searchEveryStore(query);
   const options = searchResultOptions(search.results);
-  const hiddenCount = search.languageFilter?.hiddenCount ?? 0;
+  const hiddenCount = search.hiddenCount;
   if (options.length === 0) {
     await interaction.editReply(textOnly(hiddenCount > 0 ? TEXT.allHidden : TEXT.noResults));
     return;
@@ -146,7 +147,7 @@ export async function handleRequestComponent(interaction: RequestInteraction): P
         await interaction.editReply(textOnly(TEXT.staleChoice));
         return;
       }
-      const book = await getAudibleService().getAudiobookDetails(asin);
+      const book = await lookUpBookDetails(asin);
       if (!book) {
         await interaction.editReply(textOnly(TEXT.bookNotFound));
         return;
@@ -228,7 +229,7 @@ async function createRequest(
   }
 
   // The creator reads no series fields, so skip the catalog series fill
-  const book = await getAudibleService().getAudiobookDetails(asin, { fillSeries: false });
+  const book = await lookUpBookDetails(asin, { fillSeries: false });
   if (!book) return { content: TEXT.bookNotFound };
   // The same options as POST /api/requests (a manual request skips the ignore list)
   const result = await createRequestForUser(
