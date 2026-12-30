@@ -169,22 +169,21 @@ export function ShelfEditor({ settings, onChange, libraries }: ShelfEditorProps)
                           return (
                             <label
                               key={r.code}
-                              className={`flex items-center gap-1 text-sm cursor-pointer ${foreign ? 'text-gray-400 dark:text-gray-500' : 'text-gray-700 dark:text-gray-300'}`}
-                              title={foreign ? `Different language (${r.language}) than this library (${shelf.language})` : undefined}
+                              className={`flex items-center gap-1 text-sm cursor-pointer ${foreign ? 'text-gray-600 dark:text-gray-400' : 'text-gray-700 dark:text-gray-300'}`}
                             >
                               <input
                                 type="checkbox"
-                                aria-label={`${r.name} store`}
+                                aria-label={`${r.name} store${foreign ? `, other language (${r.language})` : ''}`}
                                 checked={checked}
                                 onChange={(e) => handleRegionToggle(lib.id, r.code, e.target.checked)}
                                 className="rounded border-gray-300 dark:border-gray-600"
                               />
-                              <span>{r.name}</span>
+                              <span>{r.name}{foreign && ` (${r.language})`}</span>
                             </label>
                           );
                         })}
                       </div>
-                      <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
+                      <p className="text-xs text-gray-600 dark:text-gray-400 mt-1">
                         Language: <span className="font-medium">{shelf.language || '—'}</span>
                         {shelf.language && normalizeShelfRegions(shelf.regions, shelf.region).some((c) => AUDIBLE_REGIONS[c].language !== shelf.language)
                           ? ' · mixed languages: search results from other-language stores will not route here'
@@ -211,8 +210,9 @@ export function ShelfEditor({ settings, onChange, libraries }: ShelfEditorProps)
                       </div>
                     )}
                     <div>
-                      <label className={subLabelClass}>Audience</label>
+                      <label htmlFor={`audience-${lib.id}`} className={subLabelClass}>Audience</label>
                       <select
+                        id={`audience-${lib.id}`}
                         value={shelf.audience}
                         onChange={(e) =>
                           handleShelfField(lib.id, { audience: e.target.value as ShelfAudience })
@@ -233,8 +233,9 @@ export function ShelfEditor({ settings, onChange, libraries }: ShelfEditorProps)
                       )}
                     </div>
                     <div className="sm:col-span-2">
-                      <label className={subLabelClass}>Media output path</label>
+                      <label htmlFor={`media-path-${lib.id}`} className={subLabelClass}>Media output path</label>
                       <Input
+                        id={`media-path-${lib.id}`}
                         type="text"
                         value={shelf.mediaPath}
                         onChange={(e) => handleShelfField(lib.id, { mediaPath: e.target.value })}

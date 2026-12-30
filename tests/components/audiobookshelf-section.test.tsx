@@ -122,7 +122,7 @@ describe('AudiobookshelfSection — shelves', () => {
       { libraryId: 'de-lib', region: 'us', regions: ['us'], language: 'en', audience: 'adult', mediaPath: '/m', isPrimary: true },
     ]);
 
-    fireEvent.click(within(rowFor('Hörbücher')).getByLabelText('Germany store'));
+    fireEvent.click(within(rowFor('Hörbücher')).getByLabelText(/^Germany store/));
     const shelf = lastShelves().find((s) => s.libraryId === 'de-lib')!;
     expect(shelf.regions).toEqual(['us', 'de']);
     expect(shelf.region).toBe('us');
@@ -136,7 +136,7 @@ describe('AudiobookshelfSection — shelves', () => {
     const { lastShelves } = renderSection([
       { libraryId: 'de-lib', region: home, regions: [home], language, audience: 'adult', mediaPath: '/m', isPrimary: true },
     ]);
-    fireEvent.click(within(rowFor('Hörbücher')).getByLabelText(store));
+    fireEvent.click(within(rowFor('Hörbücher')).getByLabelText(new RegExp(`^${store}`)));
     expect(lastShelves()[0]).toMatchObject({ regions, region: home, language });
   });
 
@@ -160,7 +160,7 @@ describe('AudiobookshelfSection — shelves', () => {
       { libraryId: 'de-lib', region: 'us', regions: ['us', 'de'], language: 'en', audience: 'adult', mediaPath: '/m', isPrimary: true },
     ]);
 
-    fireEvent.click(within(rowFor('Hörbücher')).getByLabelText('United States store'));
+    fireEvent.click(within(rowFor('Hörbücher')).getByLabelText(/^United States store/));
     const shelf = lastShelves().find((s) => s.libraryId === 'de-lib')!;
     expect(shelf.regions).toEqual(['de']);
     expect(shelf.region).toBe('de');
@@ -206,6 +206,16 @@ describe('AudiobookshelfSection — shelves', () => {
     expect(shelves.filter((s) => s.isPrimary)).toHaveLength(1);
     expect(shelves.find((s) => s.libraryId === 'en-lib')!.isPrimary).toBe(true);
     expect(shelves.find((s) => s.libraryId === 'de-lib')!.isPrimary).toBe(false);
+  });
+
+  it('audience and path are labelled, and a store of another language says so in the text', () => {
+    renderSection([{ libraryId: 'de-lib', region: 'de', regions: ['de'], language: 'de', audience: 'adult', mediaPath: '/m', isPrimary: true }]);
+    const row = within(rowFor('Hörbücher'));
+    expect(row.getByLabelText('Audience')).toHaveValue('adult');
+    expect(row.getByLabelText('Media output path')).toHaveValue('/m');
+    expect(row.getByText('United States (en)')).toBeInTheDocument();
+    expect(row.getByRole('checkbox', { name: 'United States store, other language (en)' })).not.toBeChecked();
+    expect(row.getByText('Germany')).toBeInTheDocument();
   });
 
   it('speaks of libraries; "shelf" stays for reading lists (shelf sync)', () => {

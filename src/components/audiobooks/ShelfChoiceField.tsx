@@ -144,8 +144,8 @@ export function ShelfChoiceField({ shelf }: { shelf: ReturnType<typeof useShelfC
         ))}
       </select>
       {shelf.reason && (
-        <p className="text-xs text-amber-600 dark:text-amber-400 mt-1">
-          No automatic match — please choose where to file this book.
+        <p className="text-xs text-amber-700 dark:text-amber-300 mt-1">
+          No library matches this book. Choose where to file it.
         </p>
       )}
       {shelf.isDowngrade && (
