@@ -5,7 +5,7 @@
 
 import { describe, expect, it } from 'vitest';
 import {
-  legacyShelves, normalizeShelf, parseLegacyLibraryIds, parseStoredShelves, sameFolder, shelfConfigError, withOnePrimary,
+  legacyShelves, normalizeShelf, parseLegacyLibraryIds, parseStoredShelves, sameFolder, shelfConfigError, shelfConfigWarnings, withOnePrimary,
 } from '@/lib/utils/shelf-config';
 
 const shelf = (over: Record<string, unknown> = {}) =>
@@ -62,8 +62,8 @@ describe('shelfConfigError', () => {
   });
 
   it.each([
-    ['listed twice', [shelf(), shelf()], /lib-a is listed more than once/],
-    ['no path', [shelf({ mediaPath: ' ' })], /lib-a needs a media output path/],
+    ['listed twice', [shelf(), shelf()], /"lib-a" is listed more than once/],
+    ['no path', [shelf({ mediaPath: ' ' })], /"lib-a" needs a media output path/],
     ['relative path', [shelf({ mediaPath: 'media/a' })], /must be absolute/],
     ['filesystem root', [shelf({ mediaPath: '//' })], /filesystem root/],
     ['download directory', [shelf({ mediaPath: '/downloads/' })], /download directory/],
@@ -71,8 +71,32 @@ describe('shelfConfigError', () => {
     expect(shelfConfigError(shelves, '/downloads')).toMatch(message);
   });
 
+  it('refuses one folder for different audiences, and shows the library name when it is known', () => {
+    const shelves = [shelf({ name: 'Hörbücher' }), shelf({ libraryId: 'lib-b', audience: 'kids', mediaPath: '/media/a/' })];
+    expect(shelfConfigError(shelves, null)).toBe('Libraries "Hörbücher" and "lib-b" are for different audiences and need different media output paths');
+  });
+
   it('compares folders without trailing slashes', () => {
     expect(sameFolder('/media/a/', '/media/a')).toBe(true);
     expect(sameFolder('/media/a', '/media/ab')).toBe(false);
+  });
+});
+
+describe('shelfConfigWarnings', () => {
+  const kids = (over: Record<string, unknown> = {}) => shelf({ libraryId: 'lib-k', audience: 'kids', mediaPath: '/media/kids', ...over });
+
+  it('is silent for separate folders and different audiences or languages', () => {
+    expect(shelfConfigWarnings([shelf(), kids(), shelf({ libraryId: 'lib-en', regions: ['us'], mediaPath: '/media/ab' })])).toEqual([]);
+  });
+
+  it('names nested folders and shared folders', () => {
+    expect(shelfConfigWarnings([shelf(), kids({ mediaPath: '/media/a/kids' })])).toEqual([expect.stringMatching(/folder of "lib-k" is inside the folder of "lib-a"/)]);
+    expect(shelfConfigWarnings([shelf(), shelf({ libraryId: 'lib-en', regions: ['us'] })])).toEqual([expect.stringMatching(/same media output path/)]);
+  });
+
+  it('two libraries for the same books: names the one that gets them', () => {
+    const second = shelf({ libraryId: 'lib-b', mediaPath: '/media/b' });
+    expect(shelfConfigWarnings([shelf(), second])).toEqual([expect.stringMatching(/New books go to "lib-a"/)]);
+    expect(shelfConfigWarnings([shelf(), { ...second, isPrimary: true }])).toEqual([expect.stringMatching(/New books go to "lib-b"/)]);
   });
 });

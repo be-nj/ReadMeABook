@@ -53,6 +53,8 @@ export interface Shelf {
   regions: string[];
   mediaPath: string;
   isPrimary?: boolean;
+  /** The library's Audiobookshelf name when the settings were saved; shown while the server doesn't answer */
+  name?: string;
 }
 
 /**
@@ -64,9 +66,22 @@ export class ConfigurationService {
   private readonly CACHE_TTL = 60000; // 1 minute
 
   /**
-   * Get a configuration value by key (decrypted if encrypted)
+   * Get a configuration value by key (decrypted if encrypted); null also when it can't be read
    */
   async get(key: string): Promise<string | null> {
+    try {
+      return await this.getStrict(key);
+    } catch (error) {
+      logger.error(`Failed to get config key "${key}"`, { error: error instanceof Error ? error.message : String(error) });
+      return null;
+    }
+  }
+
+  /**
+   * Like get(), but a failed read throws. For values whose absence changes where files go: a failed
+   * read must not look like "not configured".
+   */
+  async getStrict(key: string): Promise<string | null> {
     // Check cache first
     const cached = this.cache.get(key);
     const expiry = this.cacheExpiry.get(key);
@@ -76,31 +91,26 @@ export class ConfigurationService {
     }
 
     // Fetch from database
-    try {
-      const config = await prisma.configuration.findUnique({
-        where: { key },
-      });
+    const config = await prisma.configuration.findUnique({
+      where: { key },
+    });
 
-      if (config && config.value) {
-        let value = config.value;
+    if (config && config.value) {
+      let value = config.value;
 
-        // Decrypt if encrypted
-        if (config.encrypted) {
-          const encryptionService = getEncryptionService();
-          value = encryptionService.decrypt(config.value);
-        }
-
-        // Cache the decrypted value
-        this.cache.set(key, value);
-        this.cacheExpiry.set(key, Date.now() + this.CACHE_TTL);
-        return value;
+      // Decrypt if encrypted
+      if (config.encrypted) {
+        const encryptionService = getEncryptionService();
+        value = encryptionService.decrypt(config.value);
       }
 
-      return null;
-    } catch (error) {
-      logger.error(`Failed to get config key "${key}"`, { error: error instanceof Error ? error.message : String(error) });
-      return null;
+      // Cache the decrypted value
+      this.cache.set(key, value);
+      this.cacheExpiry.set(key, Date.now() + this.CACHE_TTL);
+      return value;
     }
+
+    return null;
   }
 
   /**
@@ -293,15 +303,16 @@ export class ConfigurationService {
    * Audible region and media_dir) as one shelf per library, so existing installs
    * keep working with no migration. Returns [] if nothing is configured, and on Plex (a shelf is
    * bound to an Audiobookshelf library; leftover shelves must not route after a backend switch).
+   * Throws when the settings can't be read: "no shelves" would send books to the global media_dir.
    */
   async getShelves(): Promise<Shelf[]> {
-    if (!(await this.isAudiobookshelfMode())) return [];
-    const stored = parseStoredShelves(await this.get('audiobookshelf.shelves'));
+    if ((await this.getStrict('system.backend_mode')) !== 'audiobookshelf') return [];
+    const stored = parseStoredShelves(await this.getStrict('audiobookshelf.shelves'));
     if (stored.length > 0) return stored;
 
-    const ids = parseLegacyLibraryIds(await this.get('audiobookshelf.library_ids'), await this.get('audiobookshelf.library_id'));
+    const ids = parseLegacyLibraryIds(await this.getStrict('audiobookshelf.library_ids'), await this.getStrict('audiobookshelf.library_id'));
     if (ids.length === 0) return [];
-    return legacyShelves(ids, await this.getAudibleRegion(), await this.get('media_dir'));
+    return legacyShelves(ids, await this.getAudibleRegion(), await this.getStrict('media_dir'));
   }
 
   /**

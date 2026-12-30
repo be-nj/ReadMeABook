@@ -368,6 +368,20 @@ describe('ConfigurationService — getShelves (multi-library write-side model)',
     expect(await new ConfigurationService().getShelves()).toEqual([]);
   });
 
+  it.each(['system.backend_mode', 'audiobookshelf.shelves', 'audiobookshelf.library_ids'])('a failed read of %s is an error, not "no shelves"', async (failing) => {
+    mockConfig({ 'audiobookshelf.library_id': 'legacy-id' });
+    const read = prismaMock.configuration.findUnique.getMockImplementation()!;
+    prismaMock.configuration.findUnique.mockImplementation(async (args: { where: { key: string } }) => {
+      if (args.where.key === failing) throw new Error('connection reset');
+      return read(args);
+    });
+    const { ConfigurationService } = await import('@/lib/services/config.service');
+    const service = new ConfigurationService();
+    await expect(service.getShelves()).rejects.toThrow('connection reset');
+    // Every other reader keeps getting null
+    expect(await service.get(failing)).toBeNull();
+  });
+
   it('there are no shelves on Plex, whatever is still stored', async () => {
     mockConfig({ 'system.backend_mode': 'plex', 'audiobookshelf.library_id': 'lib' });
     const { ConfigurationService } = await import('@/lib/services/config.service');

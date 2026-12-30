@@ -6,9 +6,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth, requireAdmin, AuthenticatedRequest } from '@/lib/middleware/auth';
 import type { ConfigUpdate, Shelf } from '@/lib/services/config.service';
-import { legacyShelves, normalizeShelf, parseStoredShelves, shelfConfigError, withOnePrimary } from '@/lib/utils/shelf-config';
+import { legacyShelves, normalizeShelf, parseStoredShelves, shelfConfigError, shelfConfigWarnings, withOnePrimary } from '@/lib/utils/shelf-config';
 import { RMABLogger } from '@/lib/utils/logger';
 import { resolveSecretForUrl } from '@/lib/utils/saved-credential';
+import { openRequestWarnings } from '@/lib/services/shelf-open-requests';
 import { savedAudiobookshelfCredential } from '@/lib/services/saved-credentials.service';
 import { readJsonBody } from '@/lib/utils/request-body';
 import { REQUESTER_TAG_SETTING_KEY } from '@/lib/constants/requester-tags';
@@ -127,6 +128,10 @@ export async function PUT(request: NextRequest) {
           updates.push({ key: EXPLICIT_MARK_SETTING_KEY, value: explicitMarkEnabled ? 'true' : 'false' });
         }
 
+        const warnings = nextShelves
+          ? [...shelfConfigWarnings(nextShelves), ...(await openRequestWarnings(parseStoredShelves(await configService.get('audiobookshelf.shelves')), nextShelves))]
+          : [];
+
         // In one transaction: the shelves and their mirrors, and the URL with its token, belong together
         await configService.setManyAtomic(updates);
 
@@ -141,7 +146,8 @@ export async function PUT(request: NextRequest) {
 
         return NextResponse.json({
           success: true,
-          message: 'Audiobookshelf settings saved successfully'
+          message: 'Audiobookshelf settings saved successfully',
+          ...(warnings.length > 0 && { warnings }),
         });
       } catch (error) {
         logger.error('Failed to save Audiobookshelf settings', { error: error instanceof Error ? error.message : String(error) });

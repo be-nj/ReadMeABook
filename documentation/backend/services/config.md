@@ -64,7 +64,7 @@ system.setup_completed
 
 - `audiobookshelf.shelves`: JSON array, the source of truth: `{ libraryId, regions[], region, language, audience, mediaPath, isPrimary }` (`region` = `regions[0]`, the home store)
 - `audiobookshelf.library_ids` (JSON array) and `audiobookshelf.library_id` (primary): mirrors written with it
-- Without stored shelves `getShelves()` derives one adult shelf per legacy id (`library_ids`, else `library_id`) from `audible.region` and `media_dir`. `[]` unless the backend is Audiobookshelf
+- Without stored shelves `getShelves()` derives one adult shelf per legacy id (`library_ids`, else `library_id`) from `audible.region` and `media_dir`. `[]` unless the backend is Audiobookshelf. Throws when the settings can't be read (`getStrict`; `get` answers `null` then): "no shelves" would send books to `media_dir`
 - Read and checked in `src/lib/utils/shelf-config.ts`; rules in [settings-pages.md](../../settings-pages.md#audiobookshelf-libraries-shelves)
 
 ## Service API

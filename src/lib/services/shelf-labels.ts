@@ -41,7 +41,7 @@ export interface ShelfSummary {
 export function summarizeShelves(shelves: Shelf[], names: Record<string, string>): ShelfSummary[] {
   return shelves.map((s) => ({
     libraryId: s.libraryId,
-    label: names[s.libraryId] || s.libraryId,
+    label: names[s.libraryId] || s.name || s.libraryId,
     language: s.language,
     audience: s.audience,
     regions: shelfRegions(s),
