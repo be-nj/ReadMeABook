@@ -349,6 +349,29 @@ describe('OIDCAuthProvider', () => {
     expect(rejected.error).toContain('rejected');
   });
 
+  it.each(['open', 'allowed_list'])('keeps a rejected account rejected with the access method %s', async (method) => {
+    setConfig({
+      'oidc.issuer_url': 'https://issuer',
+      'oidc.client_id': 'client',
+      'oidc.client_secret': 'secret',
+      'oidc.access_control_method': method,
+      'oidc.allowed_usernames': '["reader"]',
+    });
+    clientMock.authorizationUrl.mockReturnValue('https://issuer/auth');
+    clientMock.callback.mockResolvedValue({ access_token: 'token' });
+    clientMock.userinfo.mockResolvedValue({ sub: 'sub-5', preferred_username: 'reader' });
+    prismaMock.user.count.mockResolvedValue(2);
+    prismaMock.user.findFirst.mockResolvedValue({ registrationStatus: 'rejected' });
+
+    const { OIDCAuthProvider } = await import('@/lib/services/auth/OIDCAuthProvider');
+    const provider = new OIDCAuthProvider();
+    await provider.initiateLogin();
+    const result = await provider.handleCallback({ code: 'code', state: 'state-1' });
+
+    expect(result).toEqual({ success: false, error: 'Your account has been rejected by an administrator' });
+    expect(prismaMock.user.upsert).not.toHaveBeenCalled();
+  });
+
   it('returns false when access validation fails', async () => {
     prismaMock.user.findUnique.mockResolvedValue({
       id: 'user-3',

@@ -220,10 +220,19 @@ export class OIDCAuthProvider implements IAuthProvider {
       // Check admin role from claims
       const isAdminFromClaim = await this.checkAdminClaim(userinfo);
 
+      // A rejected account stays rejected, whichever access method is set now
+      const knownUser = await this.findUserByOIDCSubject(userinfo.sub);
+      if (knownUser?.registrationStatus === 'rejected') {
+        return {
+          success: false,
+          error: 'Your account has been rejected by an administrator',
+        };
+      }
+
       // Check if admin approval required
       const accessMethod = await this.configService.get('oidc.access_control_method');
       if (accessMethod === 'admin_approval') {
-        const existingUser = await this.findUserByOIDCSubject(userinfo.sub);
+        const existingUser = knownUser;
 
         if (!existingUser) {
           // Check if this is the first user - they should bypass approval
@@ -246,13 +255,6 @@ export class OIDCAuthProvider implements IAuthProvider {
           return {
             success: false,
             requiresApproval: true,
-          };
-        }
-
-        if (existingUser?.registrationStatus === 'rejected') {
-          return {
-            success: false,
-            error: 'Your account has been rejected by an administrator',
           };
         }
       }

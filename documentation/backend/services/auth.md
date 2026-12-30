@@ -238,6 +238,7 @@ Handles authentication and authorization: Multiple auth providers (Plex OAuth, O
 ### OIDC Accounts
 - The user row is keyed on the IdP subject (`plexId` = `oidcSubject`); OIDC sign-in only uses an OIDC account's row (`authProvider: 'oidc'`) → otherwise sign-in is refused with a generic message
 - Create and update set `authProvider: 'oidc'`
+- `registrationStatus: 'rejected'` is refused with every access method (before, a sign-in with another method than `admin_approval` set the account back to approved)
 - `PlexAuthProvider.handleCallback` is not used (Plex sign-in completes in `/api/auth/plex/callback` and `/api/auth/plex/switch-profile`) and always refuses
 
 ### Access Control Methods
