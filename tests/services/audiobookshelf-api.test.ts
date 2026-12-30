@@ -340,12 +340,22 @@ describe('Audiobookshelf API client', () => {
       await expect(triggerABSItemMatch('item-1')).resolves.toMatchObject({ status: 'error' });
     });
 
-    it('sends no abort signal on other ABS calls', async () => {
-      fetchMock.mockResolvedValue({ ok: true, json: async () => ({ version: '2.37.1' }) });
+    it.each([
+      ['server info', () => getABSServerInfo(), 30_000],
+      ['the library list', () => getABSLibraries(), 30_000],
+      ['a search', () => searchABSItems('lib-1', 'tide'), 30_000],
+      ['a scan trigger', () => triggerABSScan('lib-1'), 30_000],
+      ['a library listing', () => getABSLibraryItems('lib-1'), 120_000],
+      ['the recent items', () => getABSRecentItems('lib-1', 10), 120_000],
+    ])('bounds %s, so a server that hangs cannot hold up a scan', async (_name, call, timeoutMs) => {
+      const timeoutSpy = vi.spyOn(AbortSignal, 'timeout');
+      fetchMock.mockResolvedValue({ ok: true, json: async () => ({ libraries: [], results: [], book: [] }), text: async () => 'OK' });
 
-      await getABSServerInfo();
+      await call();
 
-      expect(fetchMock.mock.calls[0][1]).not.toHaveProperty('signal');
+      expect(timeoutSpy.mock.calls).toEqual([[timeoutMs]]);
+      expect(fetchMock.mock.calls[0][1].signal).toBeInstanceOf(AbortSignal);
+      timeoutSpy.mockRestore();
     });
   });
 

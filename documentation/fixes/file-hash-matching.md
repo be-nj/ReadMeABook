@@ -128,6 +128,7 @@ model Audiobook {
   - No match: `200 { warning: "No <provider> match found" }`
   - Else: `{ updated, libraryItem }`, ASIN at `libraryItem.media.metadata.asin`
 - **Client:** `triggerABSItemMatch(itemId, asin?)` → `ABSMatchOutcome` = `matched {updated, libraryItem}` | `no_match {warning}` | `error {error}`; never throws; `ABS_MATCH_TIMEOUT_MS = 180_000` (a legitimate match takes ~60 s; Node fetch would stop at 300 s)
+- **Other calls** (`audiobookshelf/api.ts`): 30 s (`ABS_REQUEST_TIMEOUT_MS`), item listings 120 s (`ABS_LISTING_TIMEOUT_MS`). `deleteABSItem` has no bound: ABS would go on deleting after RMAB reported a failure
 
 | Case | Write |
 |---|---|

@@ -30,10 +30,15 @@ export class ABSApiError extends Error {
   }
 }
 
+/** Bound on a call without its own: a server that hangs must not hold up a scan, library by library */
+export const ABS_REQUEST_TIMEOUT_MS = 30_000;
+/** Item listings: a large library takes Audiobookshelf longer to put together */
+export const ABS_LISTING_TIMEOUT_MS = 120_000;
+
 interface ABSRequestOptions {
   method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   body?: any;
-  /** Abort the request after this many ms (default: Node fetch's own 300 s headers timeout) */
+  /** Abort the request after this many ms (default: ABS_REQUEST_TIMEOUT_MS) */
   timeoutMs?: number;
 }
 
@@ -58,7 +63,7 @@ export async function absRequest<T>(endpoint: string, options: ABSRequestOptions
       'Content-Type': 'application/json',
     },
     body: options.body ? JSON.stringify(options.body) : undefined,
-    ...(options.timeoutMs ? { signal: AbortSignal.timeout(options.timeoutMs) } : {}),
+    signal: AbortSignal.timeout(options.timeoutMs ?? ABS_REQUEST_TIMEOUT_MS),
   });
 
   if (!response.ok) {
@@ -87,7 +92,9 @@ export async function getABSLibraries() {
  * Get all items in a library
  */
 export async function getABSLibraryItems(libraryId: string) {
-  const result = await absRequest<{ results: any[] }>(`/libraries/${libraryId}/items`);
+  const result = await absRequest<{ results: any[] }>(`/libraries/${libraryId}/items`, {
+    timeoutMs: ABS_LISTING_TIMEOUT_MS,
+  });
   return result.results;
 }
 
@@ -96,7 +103,8 @@ export async function getABSLibraryItems(libraryId: string) {
  */
 export async function getABSRecentItems(libraryId: string, limit: number) {
   const result = await absRequest<{ results: any[] }>(
-    `/libraries/${libraryId}/items?sort=addedAt&desc=1&limit=${limit}`
+    `/libraries/${libraryId}/items?sort=addedAt&desc=1&limit=${limit}`,
+    { timeoutMs: ABS_LISTING_TIMEOUT_MS }
   );
   return result.results;
 }
@@ -144,6 +152,7 @@ export async function triggerABSScan(libraryId: string) {
       'Authorization': `Bearer ${apiToken}`,
       'Content-Type': 'application/json',
     },
+    signal: AbortSignal.timeout(ABS_REQUEST_TIMEOUT_MS),
   });
 
   if (!response.ok) {
