@@ -3,6 +3,8 @@
  * Documentation: documentation/features/bulk-import.md
  */
 
+import type { ImportTarget } from '@/lib/services/import-target';
+
 /** Root directory entry from the filesystem browse API. */
 export interface RootEntry {
   name: string;
@@ -45,16 +47,19 @@ export interface ScannedBook {
   hasActiveRequest: boolean;
   /** The folder (or one of its files) is in the media folder: no Change match. */
   inMediaFolder?: boolean;
+  /** The library the scan's match goes to (server's answer; absent with fewer than two libraries). */
+  target?: ImportTarget;
   /** User toggle: true = skip this book during import. */
   skipped: boolean;
   /** Client-only: the book picked with Change match / Find match (never stored). */
-  chosen?: { match: AudibleMatch };
+  chosen?: { match: AudibleMatch; target?: ImportTarget };
 }
 
 /** A GET /api/admin/bulk-import/match result: a book plus the scan's flags for it. */
 export interface MatchCandidate extends AudibleMatch {
   inLibrary: boolean;
   hasActiveRequest: boolean;
+  target?: ImportTarget;
 }
 
 /** One row of the execute response (same order as the rows sent). */

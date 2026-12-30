@@ -23,6 +23,7 @@ import {
   MagnifyingGlassIcon,
 } from '@heroicons/react/24/outline';
 import { ShelfScopeSelect } from '@/components/ui/ShelfScopeSelect';
+import { SEARCH_STORES_LABEL } from '@/lib/constants/bulk-import';
 import { useShelves } from '@/lib/hooks/useAudiobooks';
 import { fetchWithAuth } from '@/lib/utils/api';
 import { RootEntry, DirectoryEntry } from './types';
@@ -308,7 +309,7 @@ export function ScanFolderStep({ onFolderSelected, shelf, onShelfChange }: ScanF
               </p>
             )}
           </div>
-          <ShelfScopeSelect id="bulk-import-shelf" shelves={shelves} value={shelf} onChange={onShelfChange} className="min-w-0 sm:ml-auto" />
+          <ShelfScopeSelect id="bulk-import-shelf" shelves={shelves} value={shelf} onChange={onShelfChange} label={SEARCH_STORES_LABEL} className="min-w-0 sm:ml-auto" />
           <button
             onClick={() => onFolderSelected(currentPath)}
             className="flex-shrink-0 flex items-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium rounded-xl transition-colors"

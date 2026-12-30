@@ -17,7 +17,7 @@ import { useShelves } from '@/lib/hooks/useAudiobooks';
 import { fetchWithAuth } from '@/lib/utils/api';
 import { focusables } from '@/components/library/LibraryDialog';
 import { formatDuration } from '@/components/library/card-display';
-import { MATCH_QUERY_MAX_LENGTH } from '@/lib/constants/bulk-import';
+import { MATCH_QUERY_MAX_LENGTH, SEARCH_STORES_LABEL } from '@/lib/constants/bulk-import';
 import type { MatchCandidate, ScannedBook } from './types';
 import { effectiveMatch, matchLabel } from './row-match';
 
@@ -233,7 +233,7 @@ export function ChangeMatchDialog({ book, onChoose, onClose, shelf, onShelfChang
           </button>
         </form>
 
-        <ShelfScopeSelect id={`${titleId}-shelf`} shelves={shelves} value={shelf} onChange={changeShelf} className="px-4 pb-2" />
+        <ShelfScopeSelect id={`${titleId}-shelf`} shelves={shelves} value={shelf} onChange={changeShelf} label={SEARCH_STORES_LABEL} className="px-4 pb-2" />
 
         <p role="status" aria-live="polite" className="px-4 pb-2 text-xs text-gray-500 dark:text-gray-400 min-h-[1.25rem]">
           {statusText(state)}

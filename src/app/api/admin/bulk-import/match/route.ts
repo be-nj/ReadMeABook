@@ -18,6 +18,7 @@ import { getConfigService } from '@/lib/services/config.service';
 import { AUDIBLE_REGIONS } from '@/lib/types/audible';
 import { typedAsin } from '@/lib/utils/asin';
 import { getImportBlocks, resolveBookByAsin, type BookMatch } from '@/lib/utils/bulk-import-checks';
+import { loadImportTargets, type TargetBook } from '@/lib/services/import-target';
 import { MATCH_QUERY_MAX_LENGTH, MATCH_RESULT_LIMIT } from '@/lib/constants/bulk-import';
 
 const logger = RMABLogger.create('API.Admin.BulkImport.Match');
@@ -44,11 +45,14 @@ export async function GET(request: NextRequest) {
         const asin = typedAsin(q);
 
         let books: BookMatch[];
+        let known: TargetBook['known'][] = [];
         if (asin) {
           const resolved = await resolveBookByAsin(asin, { fillSeries: false });
           books = resolved ? [resolved.match] : [];
+          known = [resolved?.routing];
         } else {
           const found = await searchShelfStores(q, request.nextUrl.searchParams.get('shelf') || undefined);
+          known = found;
           books = found.slice(0, MATCH_RESULT_LIMIT).map((b) => ({
             asin: b.asin, title: b.title, author: b.author, narrator: b.narrator,
             coverArtUrl: b.coverArtUrl, durationMinutes: b.durationMinutes,
@@ -56,10 +60,12 @@ export async function GET(request: NextRequest) {
         }
 
         const blocks = await getImportBlocks(books.map((b) => b.asin));
-        const results = books.map((b) => ({
+        const targets = await (await loadImportTargets())(books.map((b, i) => ({ asin: b.asin, title: b.title, known: known[i] })));
+        const results = books.map((b, i) => ({
           ...b,
           inLibrary: blocks.get(b.asin)?.inLibrary ?? false,
           hasActiveRequest: blocks.get(b.asin)?.hasActiveRequest ?? false,
+          target: targets[i],
         }));
 
         return NextResponse.json({ kind: asin ? 'asin' : 'search', asin, store, results });

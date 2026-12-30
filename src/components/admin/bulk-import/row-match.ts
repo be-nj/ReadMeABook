@@ -7,11 +7,17 @@
  */
 
 import { sameAsin } from '@/lib/utils/asin';
+import type { ImportTarget } from '@/lib/services/import-target';
 import type { AudibleMatch, MatchCandidate, ScannedBook } from './types';
 
 /** The picked book, else the scan's match. */
 export function effectiveMatch(book: ScannedBook): AudibleMatch | null {
   return book.chosen?.match ?? book.match;
+}
+
+/** The library the row's book goes to; files already in a library stay there, whatever book was picked. */
+export function effectiveTarget(book: ScannedBook): ImportTarget | undefined {
+  return book.chosen && !book.target?.inPlace ? book.chosen.target : book.target;
 }
 
 /** The row's flags: a picked book was free when it was picked, so a changed row has none. */
@@ -47,7 +53,7 @@ export function applyChosen(book: ScannedBook, candidate: MatchCandidate): Scann
     coverArtUrl: candidate.coverArtUrl, durationMinutes: candidate.durationMinutes,
   };
   const noChange = sameAsin(book.match?.asin, match.asin) && !book.inLibrary && !book.hasActiveRequest;
-  return { ...book, chosen: noChange ? undefined : { match }, skipped: false };
+  return { ...book, chosen: noChange ? undefined : { match, ...(candidate.target && { target: candidate.target }) }, skipped: false };
 }
 
 /** Back to the scan's match and its default skip. */

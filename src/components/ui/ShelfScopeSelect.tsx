@@ -2,7 +2,7 @@
  * Component: Shelf Scope Select
  * Documentation: documentation/features/multi-library-prd.md
  *
- * Which shelf's Audible stores a search asks. Nothing to choose with a single shelf.
+ * Which library's Audible stores a search asks; it never decides where a book is filed. Nothing to choose with a single shelf.
  */
 
 'use client';
@@ -17,16 +17,17 @@ interface ShelfScopeSelectProps {
   value: string;
   onChange: (libraryId: string) => void;
   className?: string;
+  label?: string;
 }
 
-export function ShelfScopeSelect({ id, shelves, value, onChange, className = '' }: ShelfScopeSelectProps) {
+export function ShelfScopeSelect({ id, shelves, value, onChange, className = '', label = 'Library' }: ShelfScopeSelectProps) {
   if (shelves.length <= 1) return null;
   const storeNames = (regions: string[]) =>
     regions.map((r) => AUDIBLE_REGIONS[r as keyof typeof AUDIBLE_REGIONS]?.name || r).join(', ');
   return (
     <div className={`flex items-center gap-2 text-sm ${className}`}>
       <label htmlFor={id} className="text-gray-500 dark:text-gray-400">
-        Shelf
+        {label}
       </label>
       <select
         id={id}

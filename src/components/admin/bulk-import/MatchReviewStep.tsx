@@ -15,8 +15,9 @@ import { CheckCircleIcon as CheckCircleSolid } from '@heroicons/react/24/solid';
 import { SAME_BOOK_MARKER } from '@/lib/constants/bulk-import';
 import { ScannedBook, MatchCandidate, ImportOutcome } from './types';
 import {
-  canChangeMatch, effectiveFlags, effectiveMatch, isSharedRow, matchLabel, sharedAsins, splitForImport,
+  canChangeMatch, effectiveFlags, effectiveMatch, effectiveTarget, isSharedRow, matchLabel, sharedAsins, splitForImport,
 } from './row-match';
+import { ImportTargetLine } from './ImportTargetLine';
 import { ChangeMatchDialog } from './ChangeMatchDialog';
 import { ImportResultsView } from './ImportResultsView';
 
@@ -130,6 +131,7 @@ function BookRow({
             </>
           )}
           <p className="text-[11px] text-gray-400 dark:text-gray-500 font-mono truncate mt-0.5">{book.relativePath}</p>
+          {match && !isDisabled && <ImportTargetLine target={effectiveTarget(book)} />}
           {shared && (
             <span className="inline-flex items-center mt-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-amber-100 dark:bg-amber-900/30 text-amber-800 dark:text-amber-300">
               {SAME_BOOK_MARKER}

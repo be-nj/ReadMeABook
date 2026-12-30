@@ -40,6 +40,9 @@ vi.mock('@/lib/integrations/audible.service', () => ({
     search: async () => ({ results: stores.search[region] ?? [] }),
   }),
 }));
+const discoverAudiobooks = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/utils/bulk-import-scanner', async (importOriginal) => ({ ...(await importOriginal<object>()), discoverAudiobooks }));
+vi.mock('@/lib/services/audiobookshelf/api', () => ({ absRequest: async () => ({ libraries: [{ id: 'en-lib', name: 'English' }, { id: 'kids-lib', name: 'Children' }] }) }));
 vi.mock('fs/promises', () => ({ default: fsMock, ...fsMock }));
 
 const { BULK_IMPORT_REFUSAL } = await import('@/lib/constants/bulk-import');
@@ -76,6 +79,7 @@ beforeEach(() => {
   });
   prismaMock.audiobook.update.mockImplementation(async ({ data }: { data: object }) => ({ id: 'ab-1', ...data }));
   prismaMock.audibleCache.findUnique.mockResolvedValue(null);
+  prismaMock.audiobook.findMany.mockResolvedValue([]);
   prismaMock.plexLibrary.findMany.mockResolvedValue([]);
   prismaMock.request.findMany.mockResolvedValue([]);
   prismaMock.request.findFirst.mockResolvedValue(null);
@@ -155,6 +159,31 @@ describe('bulk import', () => {
     expect(await asins('gone')).toEqual(['US1', 'UK1', 'BOTH', 'UK3']);
     getShelvesMock.mockResolvedValue([]);
     expect(await asins()).toEqual(['DE1']); // the global store
+  });
+});
+
+describe('bulk import review: the library of a row', () => {
+  const hit = { ...book('english'), primaryGenres: ['Mystery, Thriller & Suspense'] };
+
+  it('comes with the scan, without a lookup of its own', async () => {
+    stores.search = { us: [hit] };
+    discoverAudiobooks.mockResolvedValue([{ folderPath: '/downloads/Book', folderName: 'Book', relativePath: 'Book', searchTerm: 'Book', metadataSource: 'tags', audioFiles: ['Book.m4b'] }]);
+    const { POST } = await import('@/app/api/admin/bulk-import/scan/route');
+    const text = await (await POST(post('/api/admin/bulk-import/scan', { rootPath: '/downloads' }))).text();
+    const row = JSON.parse(text.split('\n\n').find((e) => e.startsWith('event: book_matched'))!.split('\ndata: ')[1]);
+    expect(row.target).toEqual({ kind: 'library', libraryId: 'en-lib', label: 'English', audience: 'adult' });
+    expect(stores.asked).toEqual([]);
+  });
+
+  it('comes with every result of Change match, without a lookup of its own', async () => {
+    stores.search = { us: [hit, { ...hit, asin: 'B0STORE002', language: undefined }] };
+    const { GET } = await import('@/app/api/admin/bulk-import/match/route');
+    const { results } = await (await GET(new NextRequest('http://localhost/api/admin/bulk-import/match?q=Book'))).json();
+    expect(results.map((r: { target: unknown }) => r.target)).toEqual([
+      { kind: 'library', libraryId: 'en-lib', label: 'English', audience: 'adult' },
+      { kind: 'at_import' },
+    ]);
+    expect(stores.asked).toEqual([]);
   });
 });
 

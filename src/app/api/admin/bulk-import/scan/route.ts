@@ -13,6 +13,7 @@ import { discoverAudiobooks, cleanSearchString } from '@/lib/utils/bulk-import-s
 import { resolveAudiobookDetails, searchShelfStores } from '@/lib/services/audible-details-resolver';
 import { lookUpBookDetails } from '@/lib/services/request-book-details';
 import { getImportBlock, loadImportRoots, isInMediaFolder } from '@/lib/utils/bulk-import-checks';
+import { loadImportTargets } from '@/lib/services/import-target';
 import { getImportRoots, isInImportRoots, normalizeImportPath } from '@/lib/utils/import-roots';
 import { readJsonBody } from '@/lib/utils/request-body';
 import { asinShaped } from '@/lib/utils/asin';
@@ -114,6 +115,7 @@ export async function POST(request: NextRequest) {
 
             // Phase 2: Match each audiobook against Audible
             const importRoots = await loadImportRoots();
+            const targetsOf = await loadImportTargets();
             const results: any[] = [];
 
             for (let i = 0; i < audiobooks.length; i++) {
@@ -198,6 +200,10 @@ export async function POST(request: NextRequest) {
                 );
               }
 
+              const [target] = await targetsOf([{
+                asin: match?.asin ?? '', title: match?.title ?? book.folderName, folderPath: normalizeImportPath(book.folderPath), known: match,
+              }]);
+
               const result = {
                 index: i,
                 folderPath: book.folderPath,
@@ -223,6 +229,8 @@ export async function POST(request: NextRequest) {
                 hasActiveRequest,
                 // Delivered files: the review screen offers no Change match on them
                 inMediaFolder: await isInMediaFolder(book.folderPath, book.audioFiles, importRoots),
+                // The library the import will file the book into, as far as it is known without a lookup
+                target,
               };
 
               results.push(result);

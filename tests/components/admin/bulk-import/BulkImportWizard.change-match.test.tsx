@@ -322,7 +322,7 @@ describe('Bulk Import review: Change match / Find match', () => {
       { libraryId: 'de-lib', label: 'German', regions: ['de'], isPrimary: false },
     ];
     try {
-      await openReview(() => fireEvent.change(screen.getByLabelText('Shelf'), { target: { value: 'de-lib' } }));
+      await openReview(() => fireEvent.change(screen.getByLabelText('Search the Audible stores of'), { target: { value: 'de-lib' } }));
       const scan = fetchWithAuthMock.mock.calls.find((c) => c[0] === '/api/admin/bulk-import/scan')!;
       expect(JSON.parse(scan[1].body)).toMatchObject({ shelf: 'de-lib' });
 
@@ -330,13 +330,43 @@ describe('Bulk Import review: Change match / Find match', () => {
       await act(async () => {});
       expect(new URL(matchCalls().at(-1)!, 'http://x').searchParams.get('shelf')).toBe('de-lib');
 
-      fireEvent.change(screen.getByLabelText('Shelf'), { target: { value: 'en-lib' } });
+      fireEvent.change(screen.getByLabelText('Search the Audible stores of'), { target: { value: 'en-lib' } });
       await act(async () => {});
       expect(matchCalls()).toHaveLength(2);
       expect(new URL(matchCalls().at(-1)!, 'http://x').searchParams.get('shelf')).toBe('en-lib');
     } finally {
       shelves.list = [];
     }
+  });
+
+  it('names the library of each row, also after another book was picked', async () => {
+    const rows = [
+      { ...ROWS[0], target: { kind: 'library', libraryId: 'de-lib', label: 'German', audience: 'adult' } },
+      { ...ROWS[4], target: { kind: 'library', libraryId: 'kids-lib', label: 'Children', audience: 'kids', inPlace: true, younger: true } },
+      { ...ROWS[0], index: 5, relativePath: 'Later', target: { kind: 'at_import' } },
+      { ...ROWS[0], index: 6, relativePath: 'Nowhere', target: { kind: 'none' } },
+      ROWS[3],
+    ];
+    fetchWithAuthMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === '/api/admin/bulk-import/scan') return sseResponse(rows);
+      if (url.startsWith('/api/admin/bulk-import/match?')) {
+        return json({ kind: 'search', asin: null, store: 'audible.com', results: [{ ...FREE, target: { kind: 'library', libraryId: 'en-lib', label: 'English', audience: 'adult' } }] });
+      }
+      return answer(url, init);
+    });
+    await openReview();
+    const targets = () => screen.getAllByTestId('import-target').map((el) => el.textContent);
+    expect(targets()).toEqual([
+      'Goes to library: German',
+      'Stays in library: Children (for kids, but the book is for an older audience)',
+      'Library: decided at import',
+      'Library: none matches (use Manual Import and choose one)',
+    ]);
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Change match for Wrong' })[0]);
+    await act(async () => {});
+    fireEvent.click(await screen.findByRole('button', { name: /Free Pick/ }));
+    expect(targets()[0]).toBe('Goes to library: English');
   });
 
   it('controls are disabled while the import runs', async () => {

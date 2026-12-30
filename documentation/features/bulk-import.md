@@ -38,7 +38,8 @@ Lets admins scan a server folder recursively, discover audiobook subfolders, mat
 - **Author/narrator dedup:** Splits on `,;& ` delimiters, removes names appearing in both fields
 - **Scan depth:** Max 10 levels recursion
 - **Language filter:** never applied; scan text searches pass `ignoreLanguageFilter: true` ([audible-language-filter.md](../integrations/audible-language-filter.md))
-- **Search scope** (2+ shelves): a Shelf select in the folder step and in the match dialog (one shared choice, default primary, reset on close). Text searches ask only that shelf's Audible stores, results alternating between them, home store first (`searchShelfStores`). ASINs (folder name, typed) are tried in every store. The library a book is filed into does not follow this choice: folder already in a shelf → saved shelf → language/audience; none matches → row refused (`BULK_IMPORT_REFUSAL.noLibrary`)
+- **Search scope** (2+ shelves): a library select "Search the Audible stores of" in the folder step and in the match dialog (one shared choice, default primary, reset on close). Text searches ask only that shelf's Audible stores, results alternating between them, home store first (`searchShelfStores`). ASINs (folder name, typed) are tried in every store. The library a book is filed into does not follow this choice: folder already in a shelf → saved shelf → language/audience; none matches → row refused (`BULK_IMPORT_REFUSAL.noLibrary`)
+- **Library of a row** (2+ shelves, `import-target.ts`): `target` in `book_matched` and in every match result, from the import's own rule (`resolveShelfForSavedBook`) with the details at hand, never a lookup. `{ kind: 'library'|'none'|'at_import', libraryId?, label?, audience?, inPlace?, younger? }`: "Goes to library: X", "Stays in library: X" (`inPlace`: files already in its folder, never moved out), "none matches", "decided at import" (language or categories unknown). Amber when none matches or the library is for a younger audience than the book's known categories
 - **Rate limiting:** 1.5s delay between Audible searches (same as existing scraping rate limit)
 - **Library check:** `getImportBlocks()` (`bulk-import-checks.ts`): In Library = `plex_library.asin` equal ignoring case (`mode: 'insensitive'` in the query) or the ASIN in `plex_guid` (as `findPlexMatch`); Requested = any user's request in `IMPORT_BLOCKING_STATUSES` (`request-statuses.ts`: pending, searching, downloading, processing, awaiting_search, awaiting_import, awaiting_approval, downloaded, available). One query per table for any number of ASINs; the scan, the match route and execute share it
 - **Media-folder rows:** `inMediaFolder` = the folder or the folder of any `audioFiles` entry is under the media root (`getMediaDir()`), after `realpath`; the deepest root decides (downloads nested in media count as downloads), media wins a tie (download_dir = media_dir). UI only: execute has no media check (admins may bulk-import from the media folder). Under a hard-link File placement such files are not linked (`OUTSIDE`): Hard link (copy if not possible) copies them as Copy mode does, Hard link only fails the request; a book already in its library folder (same paths) imports in place under both, with no copy note ([library-placement.md](library-placement.md))
@@ -51,11 +52,11 @@ Lets admins scan a server folder recursively, discover audiobook subfolders, mat
 - Body: `{ rootPath: string, shelf?: string }` (`shelf` = library id, unknown or omitted = primary)
 - Path validation: must be within the import roots: download_dir, media_dir, a shelf's media folder, or /bookdrop (`import-roots.ts`)
 - Streams events: `progress`, `discovery_complete`, `matching`, `book_matched`, `complete`, `error`
-- Each `book_matched` event includes: folderPath, match (Audible data), inLibrary, hasActiveRequest (only when not inLibrary), inMediaFolder, metadataSource
+- Each `book_matched` event includes: folderPath, match (Audible data), inLibrary, hasActiveRequest (only when not inLibrary), inMediaFolder, metadataSource, target
 
 **GET /api/admin/bulk-import/match?q=[&shelf=<libraryId>]** (admin session only; not on the API token allowlist, so a token gets 403)
 - `q` 1-200 chars trimmed, else 400. Typed ASIN → `resolveBookByAsin` (audiobooks row → audible_cache → `getAudiobookDetails(asin, { fillSeries: false })`); else `searchShelfStores(q, shelf)`, first 20 (`MATCH_RESULT_LIMIT`)
-- Returns `{ kind: 'asin'|'search', asin: string|null, store: 'audible.com'|..., results: [{ asin, title, author, narrator?, coverArtUrl?, durationMinutes?, inLibrary, hasActiveRequest }] }`; anything that throws (in practice a database error: `search`/`getAudiobookDetails` catch Audible failures and answer empty/null, so an outage reads as no results) → 502 `{ error: 'Audible lookup failed' }`. Calls only Audible/Audnexus hosts the app already calls
+- Returns `{ kind: 'asin'|'search', asin: string|null, store: 'audible.com'|..., results: [{ asin, title, author, narrator?, coverArtUrl?, durationMinutes?, inLibrary, hasActiveRequest, target? }] }`; anything that throws (in practice a database error: `search`/`getAudiobookDetails` catch Audible failures and answer empty/null, so an outage reads as no results) → 502 `{ error: 'Audible lookup failed' }`. Calls only Audible/Audnexus hosts the app already calls
 
 **POST /api/admin/bulk-import/execute**
 - Body: `{ imports: Array<{ folderPath: string, asin: string, audioFiles?: string[] }> }`
@@ -112,6 +113,7 @@ Lets admins scan a server folder recursively, discover audiobook subfolders, mat
 - `src/app/api/admin/bulk-import/match/route.ts` — Change match search / typed ASIN
 - `src/lib/services/request-shelf.ts` — `resolveShelfForSavedBook`: a folder already in a shelf stays there, else the book's saved shelf, else language/audience
   - Resolved before a request is claimed; a job that can't be queued marks the request `failed`. Scan matches use the language settings of the store that answered
+- `src/lib/services/import-target.ts` — `loadImportTargets`: the library shown per row
 - `src/lib/services/audible-details-resolver.ts` — `searchShelfStores`: text search over one shelf's stores
 - `src/lib/utils/bulk-import-checks.ts` — `getImportBlocks`, `resolveBookByAsin`, `loadImportRoots`/`rootKind`/`isInMediaFolder`
 - `src/lib/constants/bulk-import.ts` — refusal reasons, match limits (client-safe)
@@ -122,6 +124,7 @@ Lets admins scan a server folder recursively, discover audiobook subfolders, mat
 - `src/components/admin/bulk-import/ScanFolderStep.tsx` — Folder browser
 - `src/components/admin/bulk-import/ScanProgressStep.tsx` — Progress display
 - `src/components/admin/bulk-import/MatchReviewStep.tsx` — Review list + import
+- `src/components/admin/bulk-import/ImportTargetLine.tsx` — Library line of a row
 - `src/components/admin/bulk-import/ChangeMatchDialog.tsx` — Change match / Find match dialog
 - `src/components/admin/bulk-import/ImportResultsView.tsx` — Finished screen (refused rows + reasons)
 - `src/components/admin/bulk-import/row-match.ts` — Effective match, eligibility, Undo, payload, shared ASINs, `splitForImport` (send / held back)
