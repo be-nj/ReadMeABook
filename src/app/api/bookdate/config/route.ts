@@ -35,9 +35,10 @@ async function getConfig(req: AuthenticatedRequest) {
     }
 
     // Don't return API key for security
-    const { apiKey, ...safeConfig } = config;
+    const { apiKey, baseUrl, ...safeConfig } = config;
 
-    return NextResponse.json({ config: safeConfig });
+    // The AI server's address is internal: only the admin settings page shows it
+    return NextResponse.json({ config: req.user?.role === 'admin' ? { ...safeConfig, baseUrl } : safeConfig });
   } catch (error: any) {
     logger.error('Get config error', { error: error instanceof Error ? error.message : String(error) });
     return NextResponse.json(

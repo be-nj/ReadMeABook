@@ -121,13 +121,16 @@ export const OWNER_REQUEST_DETAIL_SELECT = {
 } satisfies Prisma.RequestSelect;
 
 /**
- * Drop the stored release pick from a request returned to a non-admin. It is
- * internal (download link) and only admins act on it.
+ * Drop the stored release pick and the book's library path from a request returned to a
+ * non-admin. The pick is internal (download link) and only admins act on it; the path is an
+ * absolute server path (the owner's GET leaves it out too).
  */
 export function hideStoredPick<T>(record: T, role: string | undefined): T {
   const shown = hidePlacementRecord(record);
   if (role === 'admin' || !shown || typeof shown !== 'object') return shown;
-  return { ...shown, selectedTorrent: undefined };
+  const book = (shown as { audiobook?: unknown }).audiobook;
+  const audiobook = book && typeof book === 'object' ? { audiobook: { ...book, filePath: undefined } } : {};
+  return { ...shown, ...audiobook, selectedTorrent: undefined };
 }
 
 /**

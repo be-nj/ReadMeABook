@@ -75,7 +75,7 @@ Personalized audiobook discovery using OpenAI/Claude APIs. Admin configures AI p
   - OpenAI model list: string ids matching `gpt-N...` with N >= 4 (so `gpt-5-mini`, `gpt-10-x` pass; `gpt-3.5-*` and `gpt-image-1` don't), minus families BookDate's Chat Completions call can't use: any id with a dash-separated `audio`, `realtime`, `transcribe`, `tts`, `search`, `codex` or `pro` part. Name-based (the models API has no capability data), sorted by id
   - Custom model list: only entries with a string `id` (or bare strings) are returned, as `{id, name}` strings
   - Errors: `Failed to connect to custom provider (HTTP n)` (400), `Connected to the custom provider, but the response was not JSON` (400), `Could not connect to the custom provider` (500), `Connection test failed` (500). The remote response body goes to the server log only
-- GET `/api/bookdate/config` - Get global config (excluding API key) (All authenticated)
+- GET `/api/bookdate/config` - Get global config (excluding API key; `baseUrl` for admins only) (All authenticated)
 - POST `/api/bookdate/config` - Create/update global config (Admin only)
   - Accepts optional `apiKey` (only required for initial setup)
   - Includes `isEnabled` field for global admin toggle

@@ -126,7 +126,6 @@ export async function POST(request: NextRequest) {
       {
         error: 'AuthenticationError',
         message: 'Failed to authenticate',
-        details: error instanceof Error ? error.message : 'Unknown error',
       },
       { status: 500 }
     );

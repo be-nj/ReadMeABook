@@ -8,7 +8,7 @@ import { requireAuth, AuthenticatedRequest } from '@/lib/middleware/auth';
 import { prisma } from '@/lib/db';
 import { getJobQueueService } from '@/lib/services/job-queue.service';
 import { RMABLogger } from '@/lib/utils/logger';
-import { hidePlacementRecord } from '@/lib/services/request-detail-query';
+import { hideStoredPick } from '@/lib/services/request-detail-query';
 import { SEARCHABLE_STATUSES } from '@/lib/constants/request-statuses';
 import { refuseAccessRequest } from '@/lib/services/access-request-guard';
 
@@ -103,7 +103,7 @@ export async function POST(
 
       return NextResponse.json({
         success: true,
-        request: hidePlacementRecord(updated),
+        request: hideStoredPick(updated, req.user.role),
         message: 'Manual search initiated',
       });
     } catch (error) {

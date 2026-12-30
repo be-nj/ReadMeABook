@@ -120,6 +120,20 @@ describe('other responses that return a request row', () => {
     expect(JSON.stringify(payload)).not.toContain('/srv/shelf');
   });
 
+  it.each(['user', 'admin'] as const)('POST /api/requests/[id]/manual-search shows a %s the library path only as an admin', async (role) => {
+    as(role);
+    prismaMock.request.count.mockResolvedValue(0); // not an access request
+    prismaMock.request.findFirst.mockResolvedValue(row({ type: 'audiobook', status: 'failed', placedEbookFiles: null }));
+    prismaMock.request.update.mockResolvedValueOnce(row({ type: 'audiobook', status: 'pending', placedEbookFiles: null }));
+
+    const { POST } = await import('@/app/api/requests/[id]/manual-search/route');
+    const payload = await (await POST({} as never, { params: Promise.resolve({ id: 'req-1' }) })).json();
+
+    expect(payload.request.status).toBe('pending');
+    expect('filePath' in payload.request.audiobook).toBe(role === 'admin');
+    expect(JSON.stringify(payload)).not.toContain('/srv/shelf');
+  });
+
   it('GET /api/admin/requests/pending-approval', async () => {
     as('admin', 'http://localhost/api/admin/requests/pending-approval');
     prismaMock.request.findMany.mockResolvedValueOnce([row({ status: 'awaiting_approval' })]);
@@ -147,5 +161,7 @@ describe('hidePlacementRecord / hideStoredPick (approve, manual-search, select-t
     expect('placedEbookFiles' in shown).toBe(false);
     expect(JSON.stringify(shown)).not.toContain('/srv/shelf');
     expect('selectedTorrent' in shown).toBe(role === 'admin');
+    expect('filePath' in shown.audiobook).toBe(role === 'admin');
+    expect(shown.audiobook.title).toBe('Book');
   });
 });

@@ -127,6 +127,16 @@ describe('Admin login route', () => {
     expect(payload.error).toBe('AuthenticationError');
   });
 
+  it('keeps an internal error out of the answer', async () => {
+    prismaMock.user.findUnique.mockRejectedValue(new Error('connect ECONNREFUSED 192.0.2.1:5432'));
+    const { POST } = await import('@/app/api/auth/admin/login/route');
+
+    const response = await POST(makeRequest({ username: 'admin', password: 'pass' }) as any);
+
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({ error: 'AuthenticationError', message: 'Failed to authenticate' });
+  });
+
   it('returns tokens for valid credentials', async () => {
     prismaMock.user.findUnique.mockResolvedValue({
       id: 'user-3',

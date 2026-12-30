@@ -90,6 +90,22 @@ describe('BookDate routes', () => {
     expect(payload.config.provider).toBe('openai');
   });
 
+  it.each([
+    ['user', undefined],
+    ['admin', 'http://llm.internal:11434/v1'],
+  ])('shows a %s the address of the AI server only as an admin', async (role, expected) => {
+    authRequest.user.role = role;
+    prismaMock.bookDateConfig.findFirst.mockResolvedValueOnce({
+      id: 'cfg-1', apiKey: 'secret', provider: 'custom', model: 'gpt', baseUrl: 'http://llm.internal:11434/v1', isVerified: true, isEnabled: true,
+    });
+
+    const { GET } = await import('@/app/api/bookdate/config/route');
+    const payload = await (await GET({} as any)).json();
+
+    expect(payload.config.baseUrl).toBe(expected);
+    expect(payload.config).toMatchObject({ isVerified: true, isEnabled: true });
+  });
+
   it('returns null config when not configured', async () => {
     prismaMock.bookDateConfig.findFirst.mockResolvedValueOnce(null);
 

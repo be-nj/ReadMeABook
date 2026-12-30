@@ -26,7 +26,7 @@ export async function GET() {
         status: 'unhealthy',
         timestamp: new Date().toISOString(),
         database: 'disconnected',
-        error: error instanceof Error ? error.message : 'Unknown error',
+        error: 'Database not reachable', // public route: the cause is in the log only
       },
       { status: 503 }
     );

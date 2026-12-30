@@ -37,6 +37,7 @@ describe('System routes', () => {
 
     expect(response.status).toBe(503);
     expect(payload.status).toBe('unhealthy');
+    expect(JSON.stringify(payload)).not.toContain('db down');
   });
 
   it('returns version info from environment', async () => {
