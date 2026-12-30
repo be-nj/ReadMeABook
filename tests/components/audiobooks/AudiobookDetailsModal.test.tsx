@@ -324,6 +324,23 @@ describe('AudiobookDetailsModal', () => {
     );
   });
 
+  it('a failed request is announced above the action bar, not over the warning in it', async () => {
+    fetchWithAuthMock.mockResolvedValue(shelfRouteResponse());
+    createRequestMock.mockRejectedValueOnce(new Error('A long reason why this could not be requested right now'));
+    const { AudiobookDetailsModal } = await import('@/components/audiobooks/AudiobookDetailsModal');
+    render(<AudiobookDetailsModal asin="ASIN123" isOpen={true} onClose={vi.fn()} />);
+    await act(async () => {});
+    fireEvent.click(screen.getByRole('button', { name: 'Request Audiobook' }));
+    await act(async () => {});
+
+    const alert = screen.getByRole('alert');
+    expect(alert).toHaveTextContent('A long reason why');
+    expect(alert.className).not.toContain('whitespace-nowrap');
+    const bar = screen.getByRole('button', { name: 'Request Audiobook' }).closest('.sticky')!;
+    expect(bar.contains(alert)).toBe(false);
+    expect(bar.previousElementSibling!.contains(alert)).toBe(true);
+  });
+
   it('an untouched preselection is not sent: the server routes the book', async () => {
     fetchWithAuthMock.mockResolvedValue(shelfRouteResponse());
     createRequestMock.mockResolvedValueOnce(undefined);

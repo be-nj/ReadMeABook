@@ -19,6 +19,7 @@ import { usePreferences } from '@/contexts/PreferencesContext';
 import { InteractiveTorrentSearchModal } from '@/components/requests/InteractiveTorrentSearchModal';
 import { ReportIssueModal } from '@/components/audiobooks/ReportIssueModal';
 import { ManualImportBrowser } from '@/components/audiobooks/ManualImportBrowser';
+import { DialogToast } from './DialogToast';
 import { ShelfChoiceField, useShelfChoice } from '@/components/audiobooks/ShelfChoiceField';
 import { BookSummary } from '@/components/audiobooks/BookSummary';
 import { FolderArrowDownIcon, EyeSlashIcon } from '@heroicons/react/24/outline';
@@ -733,6 +734,8 @@ export function AudiobookDetailsModal({
         </div>
 
 
+        {showToast && <DialogToast message={toastMessage} type={toastType} />}
+
         {/* Sticky Action Bar - hidden when opened from read-only contexts */}
         {audiobook && !isLoading && !hideRequestActions && (
           <div
@@ -880,18 +883,6 @@ export function AudiobookDetailsModal({
                 {adminActions}
               </div>
             )}
-          </div>
-        )}
-
-        {/* Toast Notification */}
-        {showToast && (
-          <div className={`
-            absolute bottom-20 left-1/2 -translate-x-1/2 z-30
-            px-4 py-2.5 rounded-xl shadow-lg backdrop-blur-md
-            ${toastType === 'success' ? 'bg-emerald-500/95 text-white' : 'bg-red-500/95 text-white'}
-            animate-in fade-in slide-in-from-bottom-2 duration-200
-          `}>
-            <p className="text-sm font-medium whitespace-nowrap">{toastMessage}</p>
           </div>
         )}
       </div>
