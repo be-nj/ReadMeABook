@@ -358,7 +358,7 @@ describe('Bulk Import review: Change match / Find match', () => {
     const targets = () => screen.getAllByTestId('import-target').map((el) => el.textContent);
     expect(targets()).toEqual([
       'Goes to library: German',
-      'Stays in library: Children (for kids, but the book is for an older audience)',
+      'Stays in library: Children (for children, but the book is for an older audience)',
       'Library: decided at import',
       'Library: none matches (use Manual Import and choose one)',
     ]);

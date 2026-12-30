@@ -9,6 +9,7 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
+import { AUDIENCE_READERS } from '@/lib/constants/audience';
 import { fetchWithAuth } from '@/lib/utils/api';
 import type { ShelfSummary } from '@/lib/hooks/useAudiobooks';
 import type { ShelfChoice } from '@/lib/hooks/useRequests';
@@ -109,6 +110,14 @@ export function useShelfChoice({ asin, region, enabled, isAdmin }: ShelfChoiceIn
   };
 }
 
+function downgradeText({ bookAudience, selectedAudience, isAdmin }: ReturnType<typeof useShelfChoice>): string {
+  // The preview reports an unknown audience as adult
+  const book = bookAudience === 'adult' ? 'This book is for adults, or its audience is unknown' : `This book is for ${AUDIENCE_READERS[bookAudience]}`;
+  return `${book}, and this library is for ${AUDIENCE_READERS[selectedAudience ?? 'adult']}. ${isAdmin
+    ? 'Choose another library, or confirm this one.'
+    : 'Choose another library, or ask an admin to add the book here.'}`;
+}
+
 /** Full-width row above the actions, so the action button and the icon buttons stay on one aligned line */
 export function ShelfChoiceField({ shelf }: { shelf: ReturnType<typeof useShelfChoice> }) {
   if (shelf.options.length === 0) return null;
@@ -142,14 +151,9 @@ export function ShelfChoiceField({ shelf }: { shelf: ReturnType<typeof useShelfC
       {shelf.isDowngrade && (
         <div className="mt-2 rounded-lg border border-amber-300 dark:border-amber-700/60 bg-amber-50 dark:bg-amber-900/20 px-3 py-2">
           <p className="text-xs text-amber-700 dark:text-amber-300">
-            {shelf.refusal ?? (
-              <>
-                This looks like a <strong>{shelf.bookAudience}</strong> title — filing it into a{' '}
-                <strong>{shelf.selectedAudience}</strong> library is not recommended.
-              </>
-            )}
+            {shelf.refusal ?? downgradeText(shelf)}
           </p>
-          {shelf.isAdmin ? (
+          {shelf.isAdmin && (
             <label className="mt-2 flex items-center gap-2 text-xs text-amber-800 dark:text-amber-200 cursor-pointer">
               <input
                 type="checkbox"
@@ -157,12 +161,8 @@ export function ShelfChoiceField({ shelf }: { shelf: ReturnType<typeof useShelfC
                 onChange={(e) => shelf.setForce(e.target.checked)}
                 className="rounded border-amber-400 dark:border-amber-600"
               />
-              Force this anyway (admin)
+              File it here anyway
             </label>
-          ) : (
-            <p className="mt-1 text-xs text-amber-600 dark:text-amber-400">
-              Only an admin can override this.
-            </p>
           )}
         </div>
       )}

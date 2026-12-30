@@ -6,16 +6,15 @@
 'use client';
 
 import React from 'react';
+import { AUDIENCE_READERS } from '@/lib/constants/audience';
 import type { ImportTarget } from '@/lib/services/import-target';
-
-const AUDIENCE_NAMES = { kids: 'kids', teen: 'teens', adult: 'adults' } as const;
 
 function targetText(target: ImportTarget): { text: string; warning?: string } {
   if (target.kind === 'at_import') return { text: 'Library: decided at import' };
   if (target.kind === 'none') return { text: 'Library: none matches', warning: 'use Manual Import and choose one' };
   return {
     text: `${target.inPlace ? 'Stays in library' : 'Goes to library'}: ${target.label}`,
-    ...(target.younger && target.audience && { warning: `for ${AUDIENCE_NAMES[target.audience]}, but the book is for an older audience` }),
+    ...(target.younger && target.audience && { warning: `for ${AUDIENCE_READERS[target.audience]}, but the book is for an older audience` }),
   };
 }
 

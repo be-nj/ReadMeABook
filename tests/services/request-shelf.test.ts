@@ -92,6 +92,14 @@ describe('resolveShelfForSavedBook', () => {
     });
   });
 
+  it('a refusal names who book and library are for, and what to do', async () => {
+    const adultBook = { ...book, details: async () => ({ language: 'german', primaryGenres: ['Krimis & Thriller'] }), shelfOverride: 'kids-lib' };
+    expect(await resolveShelfForSavedBook(adultBook)).toMatchObject({
+      ok: false,
+      message: expect.stringMatching(/is for adults, and this library is for children\. Choose another library, or have an admin confirm this one\.$/),
+    });
+  });
+
   it('an unknown audience needs a force for a kids shelf, and the message says it is unknown', async () => {
     const unknown = { ...book, details: async () => null, shelfOverride: 'kids-lib' };
     expect(await resolveShelfForSavedBook(unknown)).toMatchObject({ ok: false, reason: 'unsafe_audience_override', message: expect.stringContaining('unknown') });

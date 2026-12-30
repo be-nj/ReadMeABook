@@ -287,8 +287,8 @@ describe('AudiobookDetailsModal', () => {
     const select = screen.getByLabelText('File into library') as HTMLSelectElement;
     fireEvent.change(select, { target: { value: 'kids-lib' } });
 
-    expect(screen.getByText(/not recommended/i)).toBeInTheDocument();
-    expect(screen.getByText(/Only an admin can override/i)).toBeInTheDocument();
+    expect(screen.getByText('This book is for adults, or its audience is unknown, and this library is for children. Choose another library, or ask an admin to add the book here.')).toBeInTheDocument();
+    expect(screen.queryByRole('checkbox', { name: /anyway/ })).toBeNull();
     expect(screen.getByRole('button', { name: 'Request Audiobook' })).toBeDisabled();
   });
 
@@ -311,7 +311,7 @@ describe('AudiobookDetailsModal', () => {
     // Blocked until forced.
     expect(screen.getByRole('button', { name: 'Request Audiobook' })).toBeDisabled();
 
-    fireEvent.click(screen.getByLabelText(/Force this anyway/i));
+    fireEvent.click(screen.getByLabelText('File it here anyway'));
     expect(screen.getByRole('button', { name: 'Request Audiobook' })).not.toBeDisabled();
 
     fireEvent.click(screen.getByRole('button', { name: 'Request Audiobook' }));

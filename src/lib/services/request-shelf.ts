@@ -13,6 +13,7 @@ import { getConfigService, type Shelf } from '@/lib/services/config.service';
 import { guessAudience, isAudienceDowngrade, selectShelf } from '@/lib/utils/shelf-router';
 import { sameFolder } from '@/lib/utils/shelf-config';
 import { holdingShelfId, type HeldBook } from '@/lib/services/holding-shelf';
+import { AUDIENCE_READERS } from '@/lib/constants/audience';
 import { SHELF_REMOVED_PREFIX, SHELF_UNDECIDED_PREFIX } from '@/lib/constants/shelf-removed';
 import { RMABLogger } from '@/lib/utils/logger';
 
@@ -46,9 +47,9 @@ export const SHELF_CHOICE_REQUIRED = 'No library matches this book\'s language a
 /** Why a chosen shelf is refused: too young for the book, or the book's audience is not known */
 function unsafeOverrideMessage(title: string, primaryGenres: string[] | null | undefined, bookAudience: string, shelfAudience: string): string {
   const reason = primaryGenres && primaryGenres.length > 0
-    ? `"${title}" looks like ${bookAudience === 'adult' ? 'an' : 'a'} ${bookAudience} title`
+    ? `By its Audible categories, "${title}" is for ${AUDIENCE_READERS[bookAudience] ?? bookAudience}`
     : `The audience of "${title}" is unknown (Audible could not be reached or lists no categories)`;
-  return `${reason}; filing it into a ${shelfAudience} library is blocked. An admin can force this.`;
+  return `${reason}, and this library is for ${AUDIENCE_READERS[shelfAudience] ?? shelfAudience}. Choose another library, or have an admin confirm this one.`;
 }
 
 /**

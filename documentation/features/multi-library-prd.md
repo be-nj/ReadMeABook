@@ -89,6 +89,8 @@ cells form a sparse matrix.
   import is retried; nothing is filed into `media_dir` by default.
 - **Audience unknown** (Audible unreachable or no categories): a kids or teen Shelf
   needs an admin's Force; the message says the audience is unknown.
+  Wording (`lib/constants/audience.ts`): who the book and the library are for,
+  then what to do (another library, or an admin confirms "File it here anyway").
 - **Shelf removed while a request is open:** the import stops with
   `Library not set up any more: …` instead of filing into the old folder
   ([file-organization.md](../phase3/file-organization.md)); ebooks still go beside
