@@ -26,7 +26,7 @@ src/components/
 - **Header** ✅ - Top nav, search input, user menu with "Change Password" option (local users only), theme switch (System / Light / Dark, see [Theme Switch](#theme-switch)), logout
 - **Sidebar** - Admin side nav
 - **Footer** - Version, links
-- **VersionBadge** - `src/components/ui/VersionBadge.tsx`: version + amber update dot (checks GitHub's package.json, 6 h). `compactAtLg`: from 1024 to 1279 px only the update dot (no update: hidden there); the header uses it.
+- **VersionBadge** - `src/components/ui/VersionBadge.tsx`: version + amber update dot (checks GitHub's package.json, 6 h). Links to the upstream release; a fork build (`-multilib`) links to the fork's commits up to its own, with an update to the upstream release. `compactAtLg`: from 1024 to 1279 px only the update dot (no update: hidden there); the header uses it.
 
 **Audiobooks**
 - **AudiobookCard** ✅ - Cover, title, author, narrator, duration, request button, clickable to open details modal. Shows "Requested by [username]" when someone else has requested the book, "Requested" when current user has requested it

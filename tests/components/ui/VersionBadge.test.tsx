@@ -68,4 +68,34 @@ describe('VersionBadge', () => {
     });
     expect(errorMock).toHaveBeenCalledWith('Failed to fetch version:', expect.any(Error));
   });
+
+  describe('a build of the fork (-multilib)', () => {
+    const renderFork = async (upstream: string, commit = 'abcdef1234', version = '1.4.0') => {
+      process.env.NEXT_PUBLIC_APP_VERSION = `${version}-multilib`;
+      process.env.NEXT_PUBLIC_GIT_COMMIT = commit;
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ json: async () => ({ version: upstream }) }));
+      render(<VersionBadge />);
+      return screen.findByRole('link');
+    };
+
+    it('links to the fork\'s own history up to this build: upstream has no such release', async () => {
+      expect(await renderFork('1.4.0')).toHaveAttribute('href', 'https://github.com/be-nj/ReadMeABook/commits/abcdef1');
+    });
+
+    it('without a commit links to the upstream release it is based on', async () => {
+      expect(await renderFork('1.4.0', 'unknown')).toHaveAttribute('href', 'https://github.com/kikootwo/ReadMeABook/releases/tag/v1.4.0');
+    });
+
+    it('is not older than the upstream patch release it is based on', async () => {
+      const link = await renderFork('1.4.1', 'abcdef1234', '1.4.1');
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(link).not.toHaveAttribute('data-update-available');
+    });
+
+    it('notices an upstream patch release', async () => {
+      const link = await renderFork('1.4.1');
+      await waitFor(() => expect(link).toHaveAttribute('data-update-available', 'true'));
+      expect(link).toHaveAttribute('href', 'https://github.com/kikootwo/ReadMeABook/releases/tag/v1.4.1');
+    });
+  });
 });

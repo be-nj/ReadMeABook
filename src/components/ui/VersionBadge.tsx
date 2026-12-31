@@ -8,11 +8,14 @@
 import React, { useCallback, useEffect, useState } from 'react';
 
 const GITHUB_REPO = 'kikootwo/ReadMeABook';
+/** Builds of the fork are named "<upstream version>-multilib"; upstream has no release of that name */
+const FORK_REPO = 'be-nj/ReadMeABook';
+const FORK_SUFFIX = '-multilib';
 const REMOTE_PACKAGE_URL = `https://raw.githubusercontent.com/${GITHUB_REPO}/refs/heads/main/package.json`;
 const UPDATE_CHECK_INTERVAL = 6 * 60 * 60 * 1000; // 6 hours
 
 function compareVersions(current: string, latest: string): number {
-  const parse = (v: string) => v.replace(/^v/, '').split('.').map(Number);
+  const parse = (v: string) => v.replace(/^v/, '').replace(/-.*$/, '').split('.').map(Number);
   const a = parse(current);
   const b = parse(latest);
   for (let i = 0; i < Math.max(a.length, b.length); i++) {
@@ -99,9 +102,11 @@ export function VersionBadge({ compactAtLg = false }: VersionBadgeProps = {}) {
     return null;
   }
 
-  const releaseUrl = rawVersion && rawVersion !== 'unknown'
-    ? `https://github.com/${GITHUB_REPO}/releases/tag/v${rawVersion}`
+  const isFork = !!rawVersion?.endsWith(FORK_SUFFIX);
+  const upstreamUrl = rawVersion && rawVersion !== 'unknown'
+    ? `https://github.com/${GITHUB_REPO}/releases/tag/v${isFork ? rawVersion.slice(0, -FORK_SUFFIX.length) : rawVersion}`
     : `https://github.com/${GITHUB_REPO}/releases`;
+  const releaseUrl = isFork && commit ? `https://github.com/${FORK_REPO}/commits/${commit}` : upstreamUrl;
 
   const tooltipText = updateAvailable && latestVersion
     ? `${version}${commit ? ` (${commit})` : ''} — Update available: v${latestVersion}`
